@@ -311,8 +311,9 @@ class TestSetStageHash:
             session.commit()
 
             if change == "add":
+                links = stage.stationary_links  # load before `c` is pending
                 c = make_point()
-                stage.stationary_links.append(StageStationaryLink(stationary=c))
+                links.append(StageStationaryLink(stationary=c))
                 expected = [(a.id, 1), (b.id, 1), (c.id, 1)]
             elif change == "remove":
                 b.stage_links.clear()
@@ -768,8 +769,8 @@ class TestVerifyStepBalance:
         """A spin-forbidden step (singlet -> triplet) passes."""
         with database.session() as session:
             step = StepRow(
-                stage1=StageRow.from_points([make_point()]),
-                stage2=StageRow.from_points([make_point(spin=2)]),
+                stage1=StageRow.from_points([make_point(["O", "O"])]),
+                stage2=StageRow.from_points([make_point(["O", "O"], spin=2)]),
                 is_barrierless=True,
             )
             session.add(step)
