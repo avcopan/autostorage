@@ -8,7 +8,6 @@ requires-pixi = ">=0.82"
 autostorage = { path = "." }
 # Toggle with `pixi run local start|stop` (see scripts/local.sh)
 # autogeom = { path = "../autogeom" }  # local:true
-amchi = { path = "../../ac/amchi" }  # protomol-api branch; swap for the channel package (amchi>=0.0.2) after the release
 
 [package]
 name = "autostorage"
