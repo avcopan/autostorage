@@ -1996,7 +1996,7 @@ class TestGraphIdentities:
             assert link.atom_map is not None
             canonical = protomol.from_json(link.identity.value)
             inverse = np.argsort(link.atom_map).tolist()
-            assert protomol.relabel(canonical, inverse) == gra  # ty: ignore[invalid-argument-type]
+            assert protomol.relabel(canonical, inverse) == gra
             count = _identity_for_algorithm(stp, "atom_count_graph").value
             assert count == str(len(gra.symbols))
             assert count_perceptions == []

@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Changed
+- Pins `protomol==0.0.5` (was `>=0.0.3`). `smg_low_t@1` reads the parities of the sites `low_t` adds with protomol's public `with_parities` instead of the removed private helper; stored values are unchanged.
 
 ## [0.0.25] - 2026-11-30
 ### Added

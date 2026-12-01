@@ -828,8 +828,8 @@ class StationaryPointRow(SQLModel, table=True):
             inverse = [0] * len(atom_map)  # inverse[geometry index] = canonical index
             for k, i in enumerate(atom_map):
                 inverse[i] = k
-            gra = relabel(from_json(value), inverse)  # ty: ignore[invalid-argument-type]
-            graphs[name] = reverse(gra) if reversed_ else gra
+            gra = relabel(from_json(value), inverse)
+            graphs[name] = reverse(gra) if reversed_ else gra  # ty: ignore[no-matching-overload]
         return graphs
 
 

@@ -2,14 +2,13 @@
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, TypeGuard, runtime_checkable
 
 import amchi
 import autogeom
 import protomol
 from autogeom import Geometry
 from protomol import AnyGraph
-from protomol._geometry import _with_parities_from_geometry
 
 from .types import IdentityKind
 
@@ -295,7 +294,9 @@ hill_formula = IdentityAlgorithmRegistry.register(
 """Molecular formula in Hill order (kind: formula)."""
 
 
-def _is_reaction(gra: AnyGraph) -> bool:
+def _is_reaction(
+    gra: AnyGraph,
+) -> TypeGuard[protomol.ReactionGraph | protomol.StereoReactionGraph]:
     """Whether `gra` is a reaction graph (a TS graph)."""
     return isinstance(gra, protomol.ReactionGraph | protomol.StereoReactionGraph)
 
@@ -304,8 +305,8 @@ def _graph_result(gra: AnyGraph) -> IdentityResult:
     """The canonical JSON of `gra` in its canonical direction, with its atom map."""
     reverse = False
     if _is_reaction(gra):
-        gra, reverse = protomol.canonical_direction(gra)  # ty: ignore[invalid-argument-type]
-    canonical, atom_map = protomol.canonical_form(gra)  # ty: ignore[invalid-argument-type]
+        gra, reverse = protomol.canonical_direction(gra)
+    canonical, atom_map = protomol.canonical_form(gra)
     cache = {"reversed": reverse} if _is_reaction(gra) else None
     return IdentityResult(protomol.to_json(canonical), atom_map=atom_map, cache=cache)
 
@@ -405,7 +406,7 @@ def smg_low_t_identity_fn(
     if not isinstance(gra, protomol.MolGraph | protomol.StereoMolGraph):
         msg = "smg_low_t@1 takes a species graph, not a reaction graph."
         raise ValueError(msg)  # noqa: TRY004  (an IdentityGenerationWarning)
-    return _graph_result(_with_parities_from_geometry(protomol.low_t(gra), geo))
+    return _graph_result(protomol.with_parities(protomol.low_t(gra), geo))
 
 
 smg_low_t = IdentityAlgorithmRegistry.register(

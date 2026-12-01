@@ -295,7 +295,7 @@ class TestBuiltinIdentityFunctions:
         assert result.atom_map is not None
         canonical = protomol.from_json(result.value)
         inverse = np.argsort(result.atom_map).tolist()
-        assert protomol.relabel(canonical, inverse) == gra  # ty: ignore[invalid-argument-type]
+        assert protomol.relabel(canonical, inverse) == gra
 
     def test_protomol_graph_needs_graph(self, water: Geometry) -> None:
         """Without a graph, `protomol_graph@0` raises a ValueError."""
@@ -365,7 +365,7 @@ class TestBuiltinIdentityFunctions:
             # The atom map takes the canonical graph to the (maybe reversed) graph
             canonical = protomol.from_json(a.value)
             assert a.atom_map is not None
-            back = protomol.relabel(canonical, np.argsort(a.atom_map).tolist())  # ty: ignore[invalid-argument-type]
+            back = protomol.relabel(canonical, np.argsort(a.atom_map).tolist())
             expected = protomol.reverse(ts_gra) if a.cache["reversed"] else ts_gra
             if alg is protomol_graph:
                 assert back == expected
@@ -412,7 +412,7 @@ class TestBuiltinIdentityFunctions:
         assert isinstance(result, IdentityResult)
         canonical = protomol.from_json(result.value)
         assert result.atom_map is not None
-        back = protomol.relabel(canonical, np.argsort(result.atom_map).tolist())  # ty: ignore[invalid-argument-type]
+        back = protomol.relabel(canonical, np.argsort(result.atom_map).tolist())
         assert isinstance(back, protomol.StereoMolGraph)
         for bond in ((1, 2), (2, 3)):  # C1-C2 is single in the SMILES
             ls = protomol.stereo_at(back, bond)
