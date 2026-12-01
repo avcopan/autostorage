@@ -9,6 +9,7 @@ authors = [
     {name = "Troy N. Smith", email = "troy.smith@uga.edu"},
 ]
 dependencies = [
+    "amchi>=0.0.2",
     "autogeom>=0.0.3",
     "pint>=0.24",
     "protomol>=0.0.3",

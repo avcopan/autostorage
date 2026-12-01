@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import pint
+from amchi import AmchiError
 from autogeom import (
     GeometryConversionError,
     PESPoint,
@@ -70,9 +71,15 @@ class StationaryOrderWarning(UserWarning):
 
 
 # Errors that the built-in identity functions raise for unsupported or unperceivable
-# geometries (e.g. metals, no valid Lewis structure, failed InChI generation), and
-# that graph perception raises (`protomol.GraphError` is a `ValueError`).
-_IDENTITY_ERRORS = (GeometryConversionError, NotImplementedError, ValueError)
+# geometries (e.g. metals, no valid Lewis structure, failed InChI generation, a charge
+# or an ill-defined stereo parity in amchi), and that graph perception raises
+# (`protomol.GraphError` is a `ValueError`).
+_IDENTITY_ERRORS = (
+    AmchiError,
+    GeometryConversionError,
+    NotImplementedError,
+    ValueError,
+)
 
 # Errors that a model hash function raises for a model it can't hash (e.g.
 # keywords that aren't JSON-serializable).

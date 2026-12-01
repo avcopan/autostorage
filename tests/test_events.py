@@ -57,9 +57,9 @@ NDIM_2 = 2
 NDIM_3 = 3
 NON_GRAPH_IDENTITY_COUNT = 4
 """The built-in identities of a minimum that don't use its graph."""
-KIND_GRAPH_EXCLUDED_COUNT = NON_GRAPH_IDENTITY_COUNT + 2
-"""The built-in identities of a minimum (`smg_conn@1` and `smg_low_t@1` included, the
-interim `protomol_graph@0` is for saddle points only)."""
+KIND_GRAPH_EXCLUDED_COUNT = NON_GRAPH_IDENTITY_COUNT + 3
+"""The built-in identities of a minimum (`smg_conn@1`, `smg_low_t@1` and
+`amchi_low_t@0` included, the interim `protomol_graph@0` is for saddle points only)."""
 EXPECTED_IDENTITY_COUNT = KIND_GRAPH_EXCLUDED_COUNT
 NATOMS_THREE = 3
 NATOMS_TWO = 2
@@ -1825,7 +1825,12 @@ class TestOrderRestrictedIdentities:
             stp.order = 1
             session.commit()
             names = {i.algorithm.name for i in _identities(stp)}
-            assert names == {"hill_formula", "smg_conn@1", "protomol_graph@0"}
+            assert names == {
+                "hill_formula",
+                "smg_conn@1",
+                "protomol_graph@0",
+                "amchi_low_t@0",
+            }
 
             stp.order = 0
             session.commit()
@@ -2139,6 +2144,72 @@ class TestGraphIdentities:
             assert list(stp.stored_graphs()) == ["smg_low_t@1"]
             assert stp.graph == protomol.from_geometry(geo)
             assert stp.graph == gra
+
+    def test_amchi_low_t_on_perceived_minimum(
+        self,
+        database: Database,
+        make_calculation: Callable[[], CalculationRow],
+    ) -> None:
+        """A minimum gets `amchi_low_t@0`; the stored graph stays `smg_low_t@1`'s."""
+        gra = protomol.from_smiles("C[N@](CC)[C@H](C)O")
+        geo = protomol.embed(gra)
+        with database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()), calculation=make_calculation()
+            )
+            session.add(stp)
+            session.commit()
+
+            value = _identity_for_algorithm(stp, "amchi_low_t@0").value
+            assert value.startswith("AMChI=2S/C5H13NO/")
+            assert list(stp.stored_graphs()) == ["smg_low_t@1"]
+
+    def test_amchi_low_t_on_ts_and_reverse(
+        self,
+        database: Database,
+        make_calculation: Callable[[], CalculationRow],
+    ) -> None:
+        """A TS and its reverse, given their reaction graphs, share `amchi_low_t@0`."""
+        ts_gra = protomol.examples.abstraction_ts()
+        geo = protomol.embed(protomol.reactants(ts_gra))
+        with database.session() as session:
+            fwd = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+                graph=ts_gra,
+            )
+            bwd = StationaryPointRow(
+                geometry=GeometryRow(**autogeom.translate(geo, [1, 0, 0]).model_dump()),
+                calculation=make_calculation(),
+                order=1,
+                graph=protomol.reverse(ts_gra),
+            )
+            session.add_all([fwd, bwd])
+            session.commit()
+
+            identity = _identity_for_algorithm(fwd, "amchi_low_t@0")
+            assert identity.value.endswith("/r2")
+            assert identity.id == _identity_for_algorithm(bwd, "amchi_low_t@0").id
+
+    def test_amchi_low_t_charged_skipped(
+        self,
+        database: Database,
+        make_calculation: Callable[[], CalculationRow],
+    ) -> None:
+        """A charged point skips `amchi_low_t@0` with a warning; the others are kept."""
+        geo = GeometryRow(
+            symbols=["O", "H"], coordinates=[[0, 0, 0], [0, 0, 0.97]], charge=-1
+        )
+        with database.session() as session:
+            stp = StationaryPointRow(geometry=geo, calculation=make_calculation())
+            session.add(stp)
+            with pytest.warns(IdentityGenerationWarning, match="amchi_low_t@0"):
+                session.commit()
+
+            names = {i.algorithm.name for i in _identities(stp)}
+            assert "amchi_low_t@0" not in names
+            assert {"hill_formula", "smg_low_t@1"} <= names
 
     def test_perception_failure_warns(
         self,

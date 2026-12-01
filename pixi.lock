@@ -151,9 +151,10 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/typing-inspection-0.4.5-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+      - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.5-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.3-pyh4616a5c_0.conda
-      - conda_source: autostorage[fafdaf42] @ .
+      - conda_source: autostorage[1f59dede] @ .
   dev:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -418,9 +419,10 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/uvicorn-0.54.0-pyh53cf698_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/uvicorn-standard-0.54.0-h6c8c7fd_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/zipp-4.1.2-pyh5ded981_0.conda
+      - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.5-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.3-pyh4616a5c_0.conda
-      - conda_source: autostorage[fafdaf42] @ .
+      - conda_source: autostorage[1f59dede] @ .
       - pypi: https://files.pythonhosted.org/packages/07/6c/aa3f2f849e01cb6a001cd8554a88d4c77c5c1a31c95bdf1cf9301e6d9ef4/defusedxml-0.7.1-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/15/d5/a8f9149b97cced9e1f4bff92ff0b6206120e2c853ae774d7020d6ecd8fa8/fqdn-1.6.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/1a/69/ee613f74085ca7103f79cd08d579c4f3177d1d26e5d3d9528d2d6536a707/nbformat-5.11.1-py3-none-any.whl
@@ -634,9 +636,10 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/typing-inspection-0.4.5-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
+      - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.5-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.3-pyh4616a5c_0.conda
-      - conda_source: autostorage[fafdaf42] @ .
+      - conda_source: autostorage[1f59dede] @ .
   test-lowest:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -789,9 +792,10 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/typing_extensions-4.12.2-pyha770c72_1.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026c-h151e31d_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/wcwidth-0.1.7-py_1.tar.bz2
+      - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.5-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.3-pyh4616a5c_0.conda
-      - conda_source: autostorage[fafdaf42] @ .
+      - conda_source: autostorage[1f59dede] @ .
 packages:
 - conda: https://conda.anaconda.org/conda-forge/linux-64/_libgcc_mutex-0.1-conda_forge.tar.bz2
   sha256: fe51de6107f9edc7aa4f786a70f4a883943bc9d39b3bb7307c04c41410990726
@@ -3354,7 +3358,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/pyyaml?source=compressed-mapping
+  - pkg:pypi/pyyaml?source=hash-mapping
   run_exports: {}
   size: 226096
   timestamp: 1793655133957
@@ -6579,6 +6583,19 @@ packages:
   run_exports: {}
   size: 24791
   timestamp: 1792622774790
+- conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
+  sha256: e18ffdc78dbc0e297ba6ac485451ec6d91d556455133a9da0cbad3bfad5a69a6
+  md5: 6f5b037e0861069a4211e976532f7dbd
+  depends:
+  - python >=3.13
+  - python *
+  - networkx >=3.5
+  - numpy >=2.2
+  - pydantic >=2.9
+  license: MIT
+  run_exports: {}
+  size: 33617
+  timestamp: 1796092266970
 - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.5-pyh4616a5c_0.conda
   sha256: b4fc6d41ef82ead5197bd37f43b82d79864da39074cdd8de66a699b27a9ef371
   md5: 5c29a452a7912049f6fd6a0ad5a10996
@@ -6613,10 +6630,11 @@ packages:
   run_exports: {}
   size: 96345
   timestamp: 1795610948875
-- conda_source: autostorage[fafdaf42] @ .
+- conda_source: autostorage[1f59dede] @ .
   variants:
     target_platform: noarch
   depends:
+  - amchi >=0.0.2
   - autogeom >=0.0.3
   - pint >=0.24
   - protomol >=0.0.3
