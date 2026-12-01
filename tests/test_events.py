@@ -1717,19 +1717,39 @@ class TestIdentityGenerationFailures:
             ]
 
     def test_empty_identity_value_skipped(
-        self, database: Database, make_calculation: Callable[[], CalculationRow]
+        self,
+        db_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
     ) -> None:
         """Empty identity values are not stored."""
-        with database.session() as session:
-            geo = GeometryRow(
-                symbols=["H", "H"], coordinates=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]]
+        monkeypatch.setattr(
+            IdentityAlgorithmRegistry,
+            "algorithms",
+            list(IdentityAlgorithmRegistry.algorithms),
+        )
+        IdentityAlgorithmRegistry.register(
+            name="empty@1", kind=IdentityKind.FORMULA, identity_fn=_empty_identity_fn
+        )
+        with Database(db_path) as db, db.session() as session:
+            stp = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
             )
-            stp = StationaryPointRow(geometry=geo, calculation=make_calculation())
             session.add(stp)
             with pytest.warns(IdentityGenerationWarning, match="empty identity"):
                 session.commit()
 
-            assert all(ident.value for ident in _identities(stp))
+            assert "empty@1" not in {i.algorithm_name for i in _identities(stp)}
+
+
+def _empty_identity_fn(
+    geo: Geometry,  # noqa: ARG001
+    gra: AnyGraph | None = None,  # noqa: ARG001
+    other_geos: Mapping[str, Geometry] | None = None,  # noqa: ARG001
+) -> str:
+    """Identity function that returns an empty value."""
+    return ""
 
 
 class TestIdentitiesOnGeometryChange:
