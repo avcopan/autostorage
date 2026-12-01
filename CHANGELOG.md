@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Dependency on amchi** (0.0.2 or newer, the first release with the protomol-shaped API), from the avcopan/automech channel.
 
 ### Changed
+- **autogeom 0.0.6 or newer**: all-hydrogen species (H, H+, H2) get a non-empty SMILES, and so an `rdkit_smiles` identity.
 - `amchi.AmchiError` (a charged graph, an ill-defined stereo parity, an unsupported element) is reported as an `IdentityGenerationWarning`, as `ValueError` is, so a failing `amchi_low_t@0` skips that identity.
 
 ## [0.0.24] - 2026-11-25

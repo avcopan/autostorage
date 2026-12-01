@@ -10,7 +10,7 @@ authors = [
 ]
 dependencies = [
     "amchi>=0.0.2",
-    "autogeom>=0.0.3",
+    "autogeom>=0.0.6",
     "pint>=0.24",
     "protomol>=0.0.3",
     # 2.10.0 breaks `default_factory` in SQLModel table rows (fixed in 2.10.1)
