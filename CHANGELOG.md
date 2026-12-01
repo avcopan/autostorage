@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- **Built-in `amchi_low_t@0`** (`autostorage.amchi_low_t`), kind `low_t_stereoisomer`, orders {0, 1}, `uses_graph`, not `stores_graph`: the direction-free AMChI string from amchi (`amchi.canonical_string(amchi.with_parities(amchi.low_t(gra), geo), directed=False)`), with its `atom_map`. amchi reads only the graph's `symbols`, `bonds`, `breaking`, `forming` and `charge`, so it agrees with the protomol identities on the bonds, and perceives its own stereo candidates. A TS's value ends in `/r2`, so a TS and its reverse share one value; enantiomers don't. It doesn't displace `smg_low_t@1` as a minimum's stored graph. A minimum now gets seven identities.
+- **Dependency on amchi**, the package with the protomol-shaped API (0.0.2, unreleased). Until its release, `pixi.toml` takes it from a local checkout of its `protomol-api` branch (`../../ac/amchi`), and the `pyproject.toml` bound stays at `>=0.0.1`, so CI and `test-lowest` can't pass yet.
+
+### Changed
+- `amchi.AmchiError` (a charged graph, an ill-defined stereo parity, an unsupported element) is reported as an `IdentityGenerationWarning`, as `ValueError` is, so a failing `amchi_low_t@0` skips that identity.
 
 ## [0.0.24] - 2026-11-25
 ### Added

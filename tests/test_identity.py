@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import FrozenInstanceError
 
+import amchi
 import numpy as np
 import protomol
 import pytest
@@ -16,6 +17,7 @@ from autostorage.identity import (
     IdentityAlgorithmRegistry,
     IdentityKind,
     IdentityResult,
+    amchi_low_t,
     hill_formula,
     protomol_graph,
     rdkit_inchi,
@@ -453,6 +455,82 @@ class TestBuiltinIdentityFunctions:
             smg_low_t.identity_fn(water)
         with pytest.raises(ValueError, match="not a reaction graph"):
             smg_low_t.identity_fn(water, protomol.examples.abstraction_ts())
+
+    def test_amchi_low_t_properties(self) -> None:
+        """`amchi_low_t@0` is a low-T stereoisomer, for minima and TSs, not stored."""
+        assert amchi_low_t.name == "amchi_low_t@0"
+        assert amchi_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
+        assert amchi_low_t.orders == {0, 1}
+        assert amchi_low_t.uses_graph
+        assert not amchi_low_t.stores_graph
+        assert amchi_low_t.parent is None
+
+    def test_amchi_low_t_minimum(self, methane: Geometry) -> None:
+        """A minimum gets an AMChI, with an atom map that is a permutation."""
+        result = amchi_low_t.identity_fn(methane, protomol.from_geometry(methane))
+        assert isinstance(result, IdentityResult)
+        assert result.value == "AMChI=2S/CH4/h1H4"
+        assert result.atom_map is not None
+        assert sorted(result.atom_map) == list(range(len(methane.symbols)))
+
+    def test_amchi_low_t_relabelled(self, cis_difluoroethene: Geometry) -> None:
+        """A relabelled geometry gives the same value, with its own atom map."""
+        perm = [3, 5, 0, 4, 1, 2]
+        geo = cis_difluoroethene
+        relabelled = _geometry(
+            [geo.symbols[i] for i in perm], [geo.coordinates[i].tolist() for i in perm]
+        )
+        a = amchi_low_t.identity_fn(geo, protomol.from_geometry(geo))
+        b = amchi_low_t.identity_fn(relabelled, protomol.from_geometry(relabelled))
+        assert isinstance(a, IdentityResult)
+        assert isinstance(b, IdentityResult)
+        assert a.value == b.value
+        assert a.value.endswith("/b2-1-")  # cis
+        assert a.atom_map != b.atom_map
+
+    def test_amchi_low_t_amine_invertomers(self) -> None:
+        """The two N invertomers of an amine differ, though the InChI lumps them."""
+        values, inchis = set(), set()
+        for smiles in ("C[N@](CC)[C@H](C)O", "C[N@@](CC)[C@H](C)O"):
+            gra = protomol.from_smiles(smiles)
+            geo = protomol.embed(gra)
+            result = amchi_low_t.identity_fn(geo, protomol.from_geometry(geo))
+            assert isinstance(result, IdentityResult)
+            values.add(result.value)
+            inchis.add(rdkit_inchi.identity_fn(geo))
+        assert len(values) == 2
+        assert len(inchis) == 1
+
+    def test_amchi_low_t_ts_and_reverse(self) -> None:
+        """A TS gets a direction-free value (`/r2`), the same for its reverse."""
+        ts_gra = protomol.examples.abstraction_ts()
+        geo = protomol.embed(protomol.reactants(ts_gra))
+        a = amchi_low_t.identity_fn(geo, ts_gra)
+        b = amchi_low_t.identity_fn(geo, protomol.reverse(ts_gra))
+        assert isinstance(a, IdentityResult)
+        assert isinstance(b, IdentityResult)
+        assert a.value.endswith("/r2")
+        assert "/k" in a.value
+        assert a.value == b.value
+        assert a.atom_map is not None
+        assert sorted(a.atom_map) == list(range(len(geo.symbols)))
+
+    def test_amchi_low_t_needs_graph(self, water: Geometry) -> None:
+        """Without a graph, `amchi_low_t@0` raises a ValueError."""
+        with pytest.raises(ValueError, match="needs a graph"):
+            amchi_low_t.identity_fn(water)
+
+    def test_amchi_low_t_charged(self) -> None:
+        """A charged geometry raises `UnsupportedChargeError`."""
+        hydroxide = Geometry(
+            symbols=["O", "H"], coordinates=[[0, 0, 0], [0, 0, 0.97]], charge=-1, spin=0
+        )
+        gra = protomol.from_geometry(hydroxide)
+        with pytest.raises(amchi.UnsupportedChargeError):
+            amchi_low_t.identity_fn(hydroxide, gra)
+        neutral_graph = protomol.MolGraph(symbols=gra.symbols, bonds=gra.bonds)
+        with pytest.raises(amchi.UnsupportedChargeError):
+            amchi_low_t.identity_fn(hydroxide, neutral_graph)
 
     def test_accepts_geometry_row(self, water: Geometry) -> None:
         """Identity functions accept `GeometryRow`s, including in `other_geos`."""

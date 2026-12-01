@@ -4,6 +4,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
+import amchi
 import autogeom
 import protomol
 from autogeom import Geometry
@@ -18,6 +19,7 @@ __all__ = [
     "IdentityKind",
     "IdentityProtocol",
     "IdentityResult",
+    "amchi_low_t",
     "hill_formula",
     "protomol_graph",
     "rdkit_inchi",
@@ -420,4 +422,48 @@ The stored graph of a minimum, and the one its `uses_graph` algorithms are passe
 on regeneration (`IdentityKind.graph_preference` ranks `low_t_stereoisomer` first).
 Unlike `rdkit_inchi`, it tells apart configurations that only interconvert at high
 temperature, such as the two invertomers of an amine N.
+"""
+
+
+def amchi_low_t_identity_fn(
+    geo: Geometry,
+    gra: AnyGraph | None = None,
+    other_geos: OtherGeometries = None,  # noqa: ARG001
+) -> IdentityResult:
+    """The direction-free AMChI of the geometry, with the bonds of its graph.
+
+    amchi reads only the graph's `symbols`, `bonds`, `breaking`, `forming` and
+    `charge`, perceives its own stereo candidates from them (the low-T scheme), and
+    reads their parities from the geometry. A TS's string ends in `/r2`, so a TS and
+    its reverse share one value.
+
+    Raises:
+        ValueError: If no graph is given.
+        amchi.UnsupportedChargeError: If the graph or the geometry is charged.
+    """
+    if gra is None:
+        msg = "amchi_low_t@0 needs a graph."
+        raise ValueError(msg)
+    if geo.charge != 0:
+        msg = f"Formal charges are out of scope: charge {geo.charge}"
+        raise amchi.UnsupportedChargeError(msg)
+    sg = amchi.with_parities(amchi.low_t(gra), geo)
+    value, atom_map = amchi.canonical_string(sg, directed=False)
+    return IdentityResult(value, atom_map=atom_map)
+
+
+amchi_low_t = IdentityAlgorithmRegistry.register(
+    name="amchi_low_t@0",
+    kind=IdentityKind.LOW_T_STEREOISOMER,
+    identity_fn=amchi_low_t_identity_fn,
+    orders={0, 1},
+    uses_graph=True,
+)
+"""The AMChI under the low-T scheme (kind: low_t_stereoisomer; minima and first-order
+saddle points; doesn't store the graph).
+
+Computed by amchi from the bonds of the point's graph, so it agrees with the
+protomol identities on the bonds. A TS's value is direction-free (`/r2`): a TS and
+its reverse share it, and enantiomers don't (`/m`). It does not store the graph
+(`stores_graph=False`), so `smg_low_t@1` stays a minimum's stored graph.
 """

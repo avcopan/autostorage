@@ -9,6 +9,9 @@ authors = [
     {name = "Troy N. Smith", email = "troy.smith@uga.edu"},
 ]
 dependencies = [
+    # The path source in pixi.toml (the protomol-api branch) still reports 0.0.1;
+    # raise to >=0.0.2, the first release with the protomol-shaped API, with the swap
+    "amchi>=0.0.1",
     "autogeom>=0.0.3",
     "pint>=0.24",
     "protomol>=0.0.3",
