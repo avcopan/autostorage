@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [0.0.25] - 2026-11-30
 ### Added
 - **Built-in `amchi_low_t@0`** (`autostorage.amchi_low_t`), kind `low_t_stereoisomer`, orders {0, 1}, `uses_graph`, not `stores_graph`: the direction-free AMChI string from amchi (`amchi.canonical_string(amchi.with_parities(amchi.low_t(gra), geo), directed=False)`), with its `atom_map`. amchi reads only the graph's `symbols`, `bonds`, `breaking`, `forming` and `charge`, so it agrees with the protomol identities on the bonds, and perceives its own stereo candidates. A TS's value ends in `/r2`, so a TS and its reverse share one value; enantiomers don't. It doesn't displace `smg_low_t@1` as a minimum's stored graph. A minimum now gets seven identities.
 - **Dependency on amchi** (0.0.2 or newer, the first release with the protomol-shaped API), from the avcopan/automech channel.

@@ -1,6 +1,6 @@
 [project]
 name = "autostorage"
-version = "0.0.24"
+version = "0.0.25"
 readme = "README.md"  # the PyPI page
 license = "MIT"
 license-files = ["LICENSE"]
