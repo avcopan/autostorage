@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [0.0.26] - 2026-12-01
 ### Added
 - **Transition-state identities in `pm_low_t@0`** (pm P97, P99): given a reaction graph, the value is `canonical_direction(transition_state(with_parities(low_t(rxn), geo)))`, from the reaction graph and the saddle point's own geometry, with `algorithm_cache["reversed"]`. A TS and its reverse share it; enantiomers don't. It is the TS's stored graph, so `stp.graph` of a TS is its TS graph (side slots the TS doesn't fix undetermined).
 - A stationary point whose graph is a reaction graph must have `order == 1`: any other order raises a `ValueError` on flush (pm P98), for a pending graph or a stored one kept across an order change.
