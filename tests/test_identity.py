@@ -12,19 +12,17 @@ from protomol import AnyGraph
 
 from autostorage import GeometryRow
 from autostorage.identity import (
-    SADDLE_ORDERS,
     IdentityAlgorithm,
     IdentityAlgorithmRegistry,
     IdentityKind,
     IdentityResult,
     amchi_low_t,
     hill_formula,
-    protomol_graph,
+    pm_conn,
+    pm_low_t,
     rdkit_inchi,
     rdkit_inchi_conn,
     rdkit_smiles,
-    smg_conn,
-    smg_low_t,
 )
 
 
@@ -186,11 +184,6 @@ class TestIdentityAlgorithmRegistry:
         assert hill_formula.orders is None
         builtins = (rdkit_inchi_conn, rdkit_inchi, rdkit_smiles, hill_formula)
         assert not any(alg.uses_graph for alg in builtins)
-        assert protomol_graph.kind is IdentityKind.GRAPH
-        assert protomol_graph.orders == SADDLE_ORDERS
-        assert 0 not in SADDLE_ORDERS
-        assert protomol_graph.uses_graph
-        assert protomol_graph.stores_graph
 
     def test_stores_graph_implies_uses_graph(
         self, monkeypatch: pytest.MonkeyPatch
@@ -204,7 +197,7 @@ class TestIdentityAlgorithmRegistry:
         algorithm = IdentityAlgorithmRegistry.register(
             name="graph_copy",
             kind=IdentityKind.GRAPH,
-            identity_fn=protomol_graph.identity_fn,
+            identity_fn=pm_low_t.identity_fn,
             stores_graph=True,
         )
         assert algorithm.uses_graph
@@ -212,7 +205,7 @@ class TestIdentityAlgorithmRegistry:
             IdentityAlgorithm(
                 name="bad",
                 kind=IdentityKind.GRAPH,
-                identity_fn=protomol_graph.identity_fn,
+                identity_fn=pm_low_t.identity_fn,
                 stores_graph=True,
             )
 
@@ -286,39 +279,23 @@ class TestBuiltinIdentityFunctions:
         assert hill_formula.identity_fn(water) == "H2O"
         assert hill_formula.identity_fn(methane) == "CH4"
 
-    def test_protomol_graph(self, water: Geometry) -> None:
-        """The canonical graph's JSON, and the map back to the given graph."""
-        gra = protomol.from_geometry(water)
-        result = protomol_graph.identity_fn(water, gra)
-        assert isinstance(result, IdentityResult)
-        assert result.value == protomol.canonical_json(gra)
-        assert result.atom_map is not None
-        canonical = protomol.from_json(result.value)
-        inverse = np.argsort(result.atom_map).tolist()
-        assert protomol.relabel(canonical, inverse) == gra
+    def test_pm_conn_properties(self) -> None:
+        """`pm_conn@0` is an isomer, for any order, graph-reading, non-storing."""
+        assert pm_conn.name == "pm_conn@0"
+        assert pm_conn.kind is IdentityKind.ISOMER
+        assert pm_conn.orders is None
+        assert pm_conn.uses_graph
+        assert not pm_conn.stores_graph
 
-    def test_protomol_graph_needs_graph(self, water: Geometry) -> None:
-        """Without a graph, `protomol_graph@0` raises a ValueError."""
-        with pytest.raises(ValueError, match="needs a graph"):
-            protomol_graph.identity_fn(water)
-
-    def test_smg_conn_properties(self) -> None:
-        """`smg_conn@1` is an isomer, for minima and TSs, graph-reading, non-storing."""
-        assert smg_conn.name == "smg_conn@1"
-        assert smg_conn.kind is IdentityKind.ISOMER
-        assert smg_conn.orders == {0, 1}
-        assert smg_conn.uses_graph
-        assert not smg_conn.stores_graph
-
-    def test_smg_conn_ignores_stereo(
+    def test_pm_conn_ignores_stereo(
         self, cis_difluoroethene: Geometry, trans_difluoroethene: Geometry
     ) -> None:
-        """Stereoisomers share `smg_conn@1` but not the InChI."""
+        """Stereoisomers share `pm_conn@0` but not the InChI."""
         cis_gra = protomol.from_geometry(cis_difluoroethene)
         trans_gra = protomol.from_geometry(trans_difluoroethene)
         assert cis_gra != trans_gra
-        cis = smg_conn.identity_fn(cis_difluoroethene, cis_gra)
-        trans = smg_conn.identity_fn(trans_difluoroethene, trans_gra)
+        cis = pm_conn.identity_fn(cis_difluoroethene, cis_gra)
+        trans = pm_conn.identity_fn(trans_difluoroethene, trans_gra)
         assert isinstance(cis, IdentityResult)
         assert isinstance(trans, IdentityResult)
         assert cis.value == trans.value
@@ -327,88 +304,84 @@ class TestBuiltinIdentityFunctions:
             trans_difluoroethene
         )
 
-    def test_smg_conn_relabelled(self, cis_difluoroethene: Geometry) -> None:
+    def test_pm_conn_relabelled(self, cis_difluoroethene: Geometry) -> None:
         """A relabelled geometry gives the same value, with its own atom map."""
         perm = [3, 5, 0, 4, 1, 2]
         geo = cis_difluoroethene
         relabelled = _geometry(
             [geo.symbols[i] for i in perm], [geo.coordinates[i].tolist() for i in perm]
         )
-        a = smg_conn.identity_fn(geo, protomol.from_geometry(geo))
-        b = smg_conn.identity_fn(relabelled, protomol.from_geometry(relabelled))
+        a = pm_conn.identity_fn(geo, protomol.from_geometry(geo))
+        b = pm_conn.identity_fn(relabelled, protomol.from_geometry(relabelled))
         assert isinstance(a, IdentityResult)
         assert isinstance(b, IdentityResult)
         assert a.value == b.value
         assert a.atom_map != b.atom_map
 
-    def test_smg_conn_plain_graph(self, water: Geometry) -> None:
+    def test_pm_conn_plain_graph(self, water: Geometry) -> None:
         """A graph without stereo fields is used as it is."""
         gra = protomol.without_stereo(protomol.from_geometry(water))
-        result = smg_conn.identity_fn(water, gra)
+        result = pm_conn.identity_fn(water, gra)
         assert isinstance(result, IdentityResult)
         assert result.value == protomol.canonical_json(gra)
 
     def test_ts_graph_and_reverse_share_value(self, water: Geometry) -> None:
-        """A TS graph and its reverse give one value, for both TS-capable algorithms."""
+        """A TS graph and its reverse give one `pm_conn@0` value."""
         ts_gra = protomol.examples.abstraction_ts()
         rev = protomol.reverse(ts_gra)
         assert rev != ts_gra
-        for alg in (smg_conn, protomol_graph):
-            a = alg.identity_fn(water, ts_gra)
-            b = alg.identity_fn(water, rev)
-            assert isinstance(a, IdentityResult)
-            assert isinstance(b, IdentityResult)
-            assert a.value == b.value
-            assert a.cache is not None
-            assert b.cache is not None
-            assert a.cache["reversed"] != b.cache["reversed"]
-            # The atom map takes the canonical graph to the (maybe reversed) graph
-            canonical = protomol.from_json(a.value)
-            assert a.atom_map is not None
-            back = protomol.relabel(canonical, np.argsort(a.atom_map).tolist())
-            expected = protomol.reverse(ts_gra) if a.cache["reversed"] else ts_gra
-            if alg is protomol_graph:
-                assert back == expected
-            else:
-                assert back == protomol.without_stereo(expected)
+        a = pm_conn.identity_fn(water, ts_gra)
+        b = pm_conn.identity_fn(water, rev)
+        assert isinstance(a, IdentityResult)
+        assert isinstance(b, IdentityResult)
+        assert a.value == b.value
+        assert a.cache is not None
+        assert b.cache is not None
+        assert a.cache["reversed"] != b.cache["reversed"]
+        # The atom map takes the canonical graph to the (maybe reversed) graph
+        canonical = protomol.from_json(a.value)
+        assert a.atom_map is not None
+        back = protomol.relabel(canonical, np.argsort(a.atom_map).tolist())
+        expected = protomol.reverse(ts_gra) if a.cache["reversed"] else ts_gra
+        assert back == protomol.without_stereo(expected)
 
     def test_minimum_graph_has_no_reversal_cache(self, water: Geometry) -> None:
         """A minimum's graph has no direction, so no `reversed` entry."""
-        result = smg_conn.identity_fn(water, protomol.from_geometry(water))
+        result = pm_conn.identity_fn(water, protomol.from_geometry(water))
         assert isinstance(result, IdentityResult)
         assert result.cache is None
 
-    def test_smg_conn_needs_graph(self, water: Geometry) -> None:
-        """Without a graph, `smg_conn@1` raises a ValueError."""
+    def test_pm_conn_needs_graph(self, water: Geometry) -> None:
+        """Without a graph, `pm_conn@0` raises a ValueError."""
         with pytest.raises(ValueError, match="needs a graph"):
-            smg_conn.identity_fn(water)
+            pm_conn.identity_fn(water)
 
-    def test_smg_low_t_properties(self) -> None:
-        """`smg_low_t@1` is a low-T stereoisomer, for minima, and stores the graph."""
-        assert smg_low_t.name == "smg_low_t@1"
-        assert smg_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
-        assert smg_low_t.orders == {0}
-        assert smg_low_t.uses_graph
-        assert smg_low_t.stores_graph
+    def test_pm_low_t_properties(self) -> None:
+        """`pm_low_t@0` is a low-T stereoisomer, for any order, and stores the graph."""
+        assert pm_low_t.name == "pm_low_t@0"
+        assert pm_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
+        assert pm_low_t.orders is None
+        assert pm_low_t.uses_graph
+        assert pm_low_t.stores_graph
 
-    def test_smg_low_t_amine_invertomers(self) -> None:
+    def test_pm_low_t_amine_invertomers(self) -> None:
         """The two N invertomers of an amine differ, though the InChI lumps them."""
         values, inchis = set(), set()
         for smiles in ("C[N@](CC)[C@H](C)O", "C[N@@](CC)[C@H](C)O"):
             gra = protomol.from_smiles(smiles)
             geo = protomol.embed(gra)
-            result = smg_low_t.identity_fn(geo, protomol.from_geometry(geo))
+            result = pm_low_t.identity_fn(geo, protomol.from_geometry(geo))
             assert isinstance(result, IdentityResult)
             values.add(result.value)
             inchis.add(rdkit_inchi.identity_fn(geo))
         assert len(values) == 2
         assert len(inchis) == 1
 
-    def test_smg_low_t_resonating_bond(self) -> None:
+    def test_pm_low_t_resonating_bond(self) -> None:
         """An allyl-type radical's resonating C-C bond has a determined LS."""
         gra = protomol.from_smiles("C[CH]/C=C/C")  # pent-3-en-2-yl
         geo = protomol.embed(gra)
-        result = smg_low_t.identity_fn(geo, protomol.from_geometry(geo))
+        result = pm_low_t.identity_fn(geo, protomol.from_geometry(geo))
         assert isinstance(result, IdentityResult)
         canonical = protomol.from_json(result.value)
         assert result.atom_map is not None
@@ -419,29 +392,29 @@ class TestBuiltinIdentityFunctions:
             assert isinstance(ls, protomol.PlanarBond)
             assert ls.parity is not None
 
-    def test_smg_low_t_relabelled(self, cis_difluoroethene: Geometry) -> None:
+    def test_pm_low_t_relabelled(self, cis_difluoroethene: Geometry) -> None:
         """A relabelled geometry gives the same value, with its own atom map."""
         perm = [3, 5, 0, 4, 1, 2]
         geo = cis_difluoroethene
         relabelled = _geometry(
             [geo.symbols[i] for i in perm], [geo.coordinates[i].tolist() for i in perm]
         )
-        a = smg_low_t.identity_fn(geo, protomol.from_geometry(geo))
-        b = smg_low_t.identity_fn(relabelled, protomol.from_geometry(relabelled))
+        a = pm_low_t.identity_fn(geo, protomol.from_geometry(geo))
+        b = pm_low_t.identity_fn(relabelled, protomol.from_geometry(relabelled))
         assert isinstance(a, IdentityResult)
         assert isinstance(b, IdentityResult)
         assert a.value == b.value
         assert a.atom_map != b.atom_map
 
-    def test_smg_low_t_plain_graph(
+    def test_pm_low_t_plain_graph(
         self, cis_difluoroethene: Geometry, trans_difluoroethene: Geometry
     ) -> None:
         """A plain graph gets its sites' parities from the geometry."""
         values = []
         for geo in (cis_difluoroethene, trans_difluoroethene):
             gra = protomol.from_geometry(geo)
-            plain = smg_low_t.identity_fn(geo, protomol.without_stereo(gra))
-            perceived = smg_low_t.identity_fn(geo, gra)
+            plain = pm_low_t.identity_fn(geo, protomol.without_stereo(gra))
+            perceived = pm_low_t.identity_fn(geo, gra)
             assert isinstance(plain, IdentityResult)
             assert isinstance(perceived, IdentityResult)
             assert plain.value == perceived.value
@@ -449,18 +422,67 @@ class TestBuiltinIdentityFunctions:
             values.append(plain.value)
         assert values[0] != values[1]  # cis and trans
 
-    def test_smg_low_t_needs_species_graph(self, water: Geometry) -> None:
-        """Without a graph, or with a reaction graph, `smg_low_t@1` raises."""
+    def test_pm_low_t_needs_graph(self, water: Geometry) -> None:
+        """Without a graph, `pm_low_t@0` raises a ValueError."""
         with pytest.raises(ValueError, match="needs a graph"):
-            smg_low_t.identity_fn(water)
-        with pytest.raises(ValueError, match="not a reaction graph"):
-            smg_low_t.identity_fn(water, protomol.examples.abstraction_ts())
+            pm_low_t.identity_fn(water)
+
+    def test_pm_low_t_ts(
+        self, ts_point: tuple[Geometry, protomol.ReactionGraph]
+    ) -> None:
+        """A TS's value is its TS graph, from the reaction graph and its geometry."""
+        geo, rxn = ts_point
+        result = pm_low_t.identity_fn(geo, rxn)
+        assert isinstance(result, IdentityResult)
+        expected = protomol.transition_state(
+            protomol.with_parities(protomol.low_t(rxn), geo)
+        )
+        assert result.cache is not None
+        if result.cache["reversed"]:
+            expected = protomol.reverse(expected)
+        assert result.atom_map is not None
+        canonical = protomol.from_json(result.value)
+        assert protomol.relabel(canonical, np.argsort(result.atom_map).tolist()) == (
+            expected
+        )
+
+    def test_pm_low_t_ts_reverse_and_relabelled(
+        self, ts_point: tuple[Geometry, protomol.ReactionGraph]
+    ) -> None:
+        """A TS, its reverse and a relabelled copy share one value."""
+        geo, rxn = ts_point
+        perm = [3, 5, 0, 4, 1, 2, 9, 7, 8, 6]
+        relabelled = _geometry(
+            [geo.symbols[i] for i in perm], [geo.coordinates[i].tolist() for i in perm]
+        )
+        rxn2 = protomol.relabel(rxn, perm)
+        fwd = pm_low_t.identity_fn(geo, rxn)
+        rev = pm_low_t.identity_fn(geo, protomol.reverse(rxn))
+        rel = pm_low_t.identity_fn(relabelled, rxn2)
+        assert isinstance(fwd, IdentityResult)
+        assert isinstance(rev, IdentityResult)
+        assert isinstance(rel, IdentityResult)
+        assert fwd.value == rev.value == rel.value
+        assert fwd.cache != rev.cache
+
+    def test_pm_low_t_ts_enantiomers(
+        self, ts_point: tuple[Geometry, protomol.ReactionGraph]
+    ) -> None:
+        """The mirror image of a chiral TS has its own value (pm P99)."""
+        geo, rxn = ts_point
+        mirror = _geometry(geo.symbols, (geo.coordinates * [1, 1, -1]).tolist())
+        a = pm_low_t.identity_fn(geo, rxn)
+        b = pm_low_t.identity_fn(mirror, rxn)
+        assert isinstance(a, IdentityResult)
+        assert isinstance(b, IdentityResult)
+        assert a.value != b.value
+        assert pm_conn.identity_fn(geo, rxn) == pm_conn.identity_fn(mirror, rxn)
 
     def test_amchi_low_t_properties(self) -> None:
         """`amchi_low_t@0` is a low-T stereoisomer, for minima and TSs, not stored."""
         assert amchi_low_t.name == "amchi_low_t@0"
         assert amchi_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
-        assert amchi_low_t.orders == {0, 1}
+        assert amchi_low_t.orders is None
         assert amchi_low_t.uses_graph
         assert not amchi_low_t.stores_graph
         assert amchi_low_t.parent is None

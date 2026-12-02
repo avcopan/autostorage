@@ -31,7 +31,7 @@ from autostorage import (
 )
 from autostorage.database import Database
 from autostorage.events import MAX_MODEL_HASH_LENGTH
-from autostorage.identity import protomol_graph
+from autostorage.identity import pm_low_t
 from autostorage.models import (
     CalculationRow,
     GeometryRow,
@@ -58,8 +58,8 @@ NDIM_3 = 3
 NON_GRAPH_IDENTITY_COUNT = 4
 """The built-in identities of a minimum that don't use its graph."""
 KIND_GRAPH_EXCLUDED_COUNT = NON_GRAPH_IDENTITY_COUNT + 3
-"""The built-in identities of a minimum (`smg_conn@1`, `smg_low_t@1` and
-`amchi_low_t@0` included, the interim `protomol_graph@0` is for saddle points only)."""
+"""The built-in identities of a minimum (`pm_conn@0`, `pm_low_t@0` and
+`amchi_low_t@0` included)."""
 EXPECTED_IDENTITY_COUNT = KIND_GRAPH_EXCLUDED_COUNT
 NATOMS_THREE = 3
 NATOMS_TWO = 2
@@ -1833,7 +1833,7 @@ class TestOrderRestrictedIdentities:
         """Changing `order` adds or removes the order-restricted identities.
 
         The graph is kept on an order change: the minimum's stored graph
-        (`smg_low_t@1`) is passed to the saddle-point graph identities.
+        (`pm_low_t@0`) is passed to the graph identities, which apply at any order.
         """
         with database.session() as session:
             stp = StationaryPointRow(
@@ -1848,8 +1848,8 @@ class TestOrderRestrictedIdentities:
             names = {i.algorithm.name for i in _identities(stp)}
             assert names == {
                 "hill_formula",
-                "smg_conn@1",
-                "protomol_graph@0",
+                "pm_conn@0",
+                "pm_low_t@0",
                 "amchi_low_t@0",
             }
 
@@ -1913,14 +1913,25 @@ def _atom_count_graph_identity_fn(
     return str(len(gra.symbols))
 
 
+def _as_given_graph_identity_fn(
+    geo: Geometry,  # noqa: ARG001
+    gra: AnyGraph | None = None,
+    other_geos: Mapping[str, Geometry] | None = None,  # noqa: ARG001
+) -> IdentityResult:
+    """A species graph as given, canonicalized, with its atom map."""
+    assert gra is not None
+    canonical, atom_map = protomol.canonical_form(gra)
+    return IdentityResult(protomol.to_json(canonical), atom_map=atom_map)
+
+
 @pytest.fixture
 def graph_database(
     db_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[Database]:
     """A database with two graph algorithms for minima, besides the built-ins.
 
-    `min_graph@0` stores the graph as given (`protomol_graph@0`'s function, for minima),
-    next to the built-in `smg_low_t@1`; `protomol_graph@0` is for saddle points only.
+    `min_graph@0` stores the graph as given (for minima), next to the built-in
+    `pm_low_t@0`.
     """
     monkeypatch.setattr(
         IdentityAlgorithmRegistry,
@@ -1930,7 +1941,7 @@ def graph_database(
     IdentityAlgorithmRegistry.register(
         name="min_graph@0",
         kind=IdentityKind.GRAPH,
-        identity_fn=protomol_graph.identity_fn,
+        identity_fn=_as_given_graph_identity_fn,
         orders={0},
         stores_graph=True,
     )
@@ -2044,29 +2055,77 @@ class TestGraphIdentities:
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
     ) -> None:
-        """A saddle point given a reaction graph gets graph identities."""
-        ts_gra = protomol.examples.abstraction_ts()
-        geo = GeometryRow(**protomol.embed(protomol.reactants(ts_gra)).model_dump())
+        """A saddle point given a reaction graph gets its TS identity (pm P97)."""
+        geo, rxn = ts_point
         with graph_database.session() as session:
             stp = StationaryPointRow(
-                geometry=geo, calculation=make_calculation(), order=1, graph=ts_gra
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+                graph=rxn,
             )
             session.add(stp)
             session.commit()
 
-            value = _identity_for_algorithm(stp, "protomol_graph@0").value
-            assert value == protomol.canonical_json(ts_gra)
+            value = _identity_for_algorithm(stp, "pm_low_t@0").value
+            result = pm_low_t.identity_fn(geo, rxn)
+            assert isinstance(result, IdentityResult)
+            assert value == result.value
+            assert list(stp.stored_graphs()) == ["pm_low_t@0"]
+
+    def test_reaction_graph_needs_order1(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A minimum or second-order point given a reaction graph raises (pm P98)."""
+        geo, rxn = ts_point
+        for order in (0, 2):
+            with graph_database.session() as session:
+                stp = StationaryPointRow(
+                    geometry=GeometryRow(**geo.model_dump()),
+                    calculation=make_calculation(),
+                    order=order,
+                    graph=rxn,
+                )
+                session.add(stp)
+                with pytest.raises(ValueError, match="reaction graph"):
+                    session.flush()
+
+    def test_stored_ts_order_change_raises(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A stored TS changed to a minimum keeps its reaction graph, so it raises."""
+        geo, rxn = ts_point
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+                graph=rxn,
+            )
+            session.add(stp)
+            session.commit()
+
+            stp.order = 0
+            with pytest.raises(ValueError, match="reaction graph"):
+                session.flush()
 
     def test_ts_and_reverse_share_identities_and_graph(
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
     ) -> None:
-        """A TS and its reverse get one `smg_conn@1` and one `protomol_graph@0`."""
-        ts_gra = protomol.examples.abstraction_ts()
+        """A TS and its reverse get one `pm_conn@0` and one `pm_low_t@0`."""
+        geo, ts_gra = ts_point
         rev = protomol.reverse(ts_gra)
-        geo = protomol.embed(protomol.reactants(ts_gra))
         with graph_database.session() as session:
             fwd = StationaryPointRow(
                 geometry=GeometryRow(**geo.model_dump()),
@@ -2083,16 +2142,17 @@ class TestGraphIdentities:
             session.add_all([fwd, bwd])
             session.commit()
 
-            for name in ("smg_conn@1", "protomol_graph@0"):
+            for name in ("pm_conn@0", "pm_low_t@0"):
                 assert (
                     _identity_for_algorithm(fwd, name).id
                     == _identity_for_algorithm(bwd, name).id
                 )
-            # The stored graph is the stereo-aware one, in each point's own direction
-            assert set(fwd.stored_graphs()) == {"protomol_graph@0"}
-            assert fwd.graph == ts_gra
-            assert bwd.graph == rev
-            cache = _link_for_algorithm(fwd, "protomol_graph@0").algorithm_cache
+            # The stored graph is the TS graph, in each point's own direction
+            assert set(fwd.stored_graphs()) == {"pm_low_t@0"}
+            assert isinstance(fwd.graph, protomol.StereoReactionGraph)
+            assert protomol.without_stereo(fwd.graph) == ts_gra
+            assert bwd.graph == protomol.reverse(fwd.graph)
+            cache = _link_for_algorithm(fwd, "pm_low_t@0").algorithm_cache
             assert cache is not None
             assert "reversed" in cache
 
@@ -2122,13 +2182,13 @@ class TestGraphIdentities:
             assert len(_builtin_values(with_graph)) == KIND_GRAPH_EXCLUDED_COUNT
             assert _builtin_values(with_graph) == _builtin_values(without)
 
-    def test_smg_conn_on_perceived_minimum(
+    def test_pm_conn_on_perceived_minimum(
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
     ) -> None:
-        """A perceived minimum gets `smg_conn@1`, which stores no graph."""
+        """A perceived minimum gets `pm_conn@0`, which stores no graph."""
         with graph_database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation()
@@ -2138,19 +2198,16 @@ class TestGraphIdentities:
 
             gra = protomol.from_geometry(stp.geometry)
             expected = protomol.canonical_json(protomol.without_stereo(gra))
-            assert _identity_for_algorithm(stp, "smg_conn@1").value == expected
-            assert _link_for_algorithm(stp, "smg_conn@1").atom_map is not None
-            assert set(stp.stored_graphs()) == {"smg_low_t@1", "min_graph@0"}
-            assert "protomol_graph@0" not in {
-                i.algorithm.name for i in _identities(stp)
-            }
+            assert _identity_for_algorithm(stp, "pm_conn@0").value == expected
+            assert _link_for_algorithm(stp, "pm_conn@0").atom_map is not None
+            assert set(stp.stored_graphs()) == {"pm_low_t@0", "min_graph@0"}
 
-    def test_smg_low_t_on_perceived_minimum(
+    def test_pm_low_t_on_perceived_minimum(
         self,
         database: Database,
         make_calculation: Callable[[], CalculationRow],
     ) -> None:
-        """A perceived minimum gets `smg_low_t@1`, its preferred stored graph."""
+        """A perceived minimum gets `pm_low_t@0`, its preferred stored graph."""
         gra = protomol.from_smiles("C[N@](CC)[C@H](C)O")
         geo = protomol.embed(gra)
         with database.session() as session:
@@ -2161,8 +2218,8 @@ class TestGraphIdentities:
             session.commit()
 
             expected = protomol.canonical_json(protomol.from_geometry(geo))
-            assert _identity_for_algorithm(stp, "smg_low_t@1").value == expected
-            assert list(stp.stored_graphs()) == ["smg_low_t@1"]
+            assert _identity_for_algorithm(stp, "pm_low_t@0").value == expected
+            assert list(stp.stored_graphs()) == ["pm_low_t@0"]
             assert stp.graph == protomol.from_geometry(geo)
             assert stp.graph == gra
 
@@ -2171,7 +2228,7 @@ class TestGraphIdentities:
         database: Database,
         make_calculation: Callable[[], CalculationRow],
     ) -> None:
-        """A minimum gets `amchi_low_t@0`; the stored graph stays `smg_low_t@1`'s."""
+        """A minimum gets `amchi_low_t@0`; the stored graph stays `pm_low_t@0`'s."""
         gra = protomol.from_smiles("C[N@](CC)[C@H](C)O")
         geo = protomol.embed(gra)
         with database.session() as session:
@@ -2183,16 +2240,16 @@ class TestGraphIdentities:
 
             value = _identity_for_algorithm(stp, "amchi_low_t@0").value
             assert value.startswith("AMChI=2S/C5H13NO/")
-            assert list(stp.stored_graphs()) == ["smg_low_t@1"]
+            assert list(stp.stored_graphs()) == ["pm_low_t@0"]
 
     def test_amchi_low_t_on_ts_and_reverse(
         self,
         database: Database,
         make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
     ) -> None:
         """A TS and its reverse, given their reaction graphs, share `amchi_low_t@0`."""
-        ts_gra = protomol.examples.abstraction_ts()
-        geo = protomol.embed(protomol.reactants(ts_gra))
+        geo, ts_gra = ts_point
         with database.session() as session:
             fwd = StationaryPointRow(
                 geometry=GeometryRow(**geo.model_dump()),
@@ -2230,7 +2287,7 @@ class TestGraphIdentities:
 
             names = {i.algorithm.name for i in _identities(stp)}
             assert "amchi_low_t@0" not in names
-            assert {"hill_formula", "smg_low_t@1"} <= names
+            assert {"hill_formula", "pm_low_t@0"} <= names
 
     def test_perception_failure_warns(
         self,
@@ -2285,7 +2342,7 @@ class TestGraphIdentities:
         IdentityAlgorithmRegistry.register(
             name="a_graph@0",
             kind=IdentityKind.GRAPH,
-            identity_fn=protomol_graph.identity_fn,
+            identity_fn=_as_given_graph_identity_fn,
             orders={0},
             stores_graph=True,
         )
@@ -2301,9 +2358,9 @@ class TestGraphIdentities:
             )
             session.add(stp)
             session.commit()
-            # smg_low_t@1 (low_t_stereoisomer) ranks first, then the ladder, then graph
+            # pm_low_t@0 (low_t_stereoisomer) ranks first, then the ladder, then graph
             assert list(stp.stored_graphs()) == [
-                "smg_low_t@1",
+                "pm_low_t@0",
                 "z_bondless@1",
                 "a_graph@0",
             ]
@@ -2333,7 +2390,7 @@ class TestGraphIdentities:
             assert stp is not None
             assert stp.pending_graph is None
             assert stp.graph == gra
-            assert set(stp.stored_graphs()) == {"smg_low_t@1", "min_graph@0"}
+            assert set(stp.stored_graphs()) == {"pm_low_t@0", "min_graph@0"}
 
     def test_no_stores_graph_link(
         self,
@@ -2355,10 +2412,10 @@ class TestGraphIdentities:
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
     ) -> None:
         """A TS keeps its graph for a new geometry with the same atoms, not others."""
-        ts_gra = protomol.examples.abstraction_ts()
-        geo = protomol.embed(protomol.reactants(ts_gra))
+        geo, ts_gra = ts_point
         with graph_database.session() as session:
             stp = StationaryPointRow(
                 geometry=GeometryRow(**geo.model_dump()),
@@ -2368,17 +2425,18 @@ class TestGraphIdentities:
             )
             session.add(stp)
             session.commit()
-            value = _identity_for_algorithm(stp, "protomol_graph@0").value
+            value = _identity_for_algorithm(stp, "pm_low_t@0").value
+            graph = stp.graph
 
             stp.geometry = GeometryRow(
                 **autogeom.translate(geo, [1, 0, 0]).model_dump()
             )
             session.commit()
-            assert _identity_for_algorithm(stp, "protomol_graph@0").value == value
+            assert _identity_for_algorithm(stp, "pm_low_t@0").value == value
             assert _identity_for_algorithm(stp, "atom_count_graph").value == str(
                 len(ts_gra.symbols)
             )
-            assert stp.graph == ts_gra
+            assert stp.graph == graph
 
             # Different symbols (or order): the TS can't keep its graph
             n = len(geo.symbols)
@@ -2404,12 +2462,13 @@ class TestGraphIdentities:
             )
             session.add(stp)
             session.commit()
-            value = _identity_for_algorithm(stp, "min_graph@0").value
+            low_t = _identity_for_algorithm(stp, "pm_low_t@0").value
 
             stp.order = 1
             session.commit()
-            # The saddle-point algorithm gets the kept graph
-            assert _identity_for_algorithm(stp, "protomol_graph@0").value == value
+            # The graph identities get the kept graph: a conformational saddle point
+            # shares its species' bin (pm P98)
+            assert _identity_for_algorithm(stp, "pm_low_t@0").value == low_t
             assert stp.graph == gra
             assert count_perceptions == []
 

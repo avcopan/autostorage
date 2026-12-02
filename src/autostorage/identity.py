@@ -20,16 +20,12 @@ __all__ = [
     "IdentityResult",
     "amchi_low_t",
     "hill_formula",
-    "protomol_graph",
+    "pm_conn",
+    "pm_low_t",
     "rdkit_inchi",
     "rdkit_inchi_conn",
     "rdkit_smiles",
-    "smg_conn",
-    "smg_low_t",
 ]
-
-SADDLE_ORDERS = frozenset(range(1, 10))
-"""The orders of saddle points (`order >= 1`), for algorithms that apply to them."""
 
 # `Mapping` is covariant in its values, so `dict[str, GeometryRow]` is accepted
 type OtherGeometries = Mapping[str, Geometry] | None
@@ -311,44 +307,7 @@ def _graph_result(gra: AnyGraph) -> IdentityResult:
     return IdentityResult(protomol.to_json(canonical), atom_map=atom_map, cache=cache)
 
 
-def protomol_graph_identity_fn(
-    geo: Geometry,  # noqa: ARG001
-    gra: AnyGraph | None = None,
-    other_geos: OtherGeometries = None,  # noqa: ARG001
-) -> IdentityResult:
-    """The canonical graph's JSON, with the atom map from it to the geometry.
-
-    A reaction graph is put in its canonical direction first (see
-    `protomol.canonical_direction`), and `algorithm_cache["reversed"]` says whether
-    it was reversed.
-
-    Raises:
-        ValueError: If no graph is given.
-    """
-    if gra is None:
-        msg = "protomol_graph@0 needs a graph."
-        raise ValueError(msg)
-    return _graph_result(gra)
-
-
-protomol_graph = IdentityAlgorithmRegistry.register(
-    name="protomol_graph@0",
-    kind=IdentityKind.GRAPH,
-    identity_fn=protomol_graph_identity_fn,
-    orders=SADDLE_ORDERS,
-    stores_graph=True,
-)
-"""The protomol graph as given, canonicalized (kind: graph; saddle points only;
-stores the graph).
-
-Interim durable graph of a transition state, until TS sites exist (pm P57); a
-minimum gets its stored graph from `smg_low_t@1`. A reaction graph is put in its
-canonical direction, so a TS and its reverse share one value; a saddle point needs
-its reaction graph.
-"""
-
-
-def smg_conn_identity_fn(
+def pm_conn_identity_fn(
     geo: Geometry,  # noqa: ARG001
     gra: AnyGraph | None = None,
     other_geos: OtherGeometries = None,  # noqa: ARG001
@@ -362,31 +321,29 @@ def smg_conn_identity_fn(
         ValueError: If no graph is given.
     """
     if gra is None:
-        msg = "smg_conn@1 needs a graph."
+        msg = "pm_conn@0 needs a graph."
         raise ValueError(msg)
     if isinstance(gra, protomol.StereoMolGraph | protomol.StereoReactionGraph):
         gra = protomol.without_stereo(gra)
     return _graph_result(gra)
 
 
-smg_conn = IdentityAlgorithmRegistry.register(
-    name="smg_conn@1",
+pm_conn = IdentityAlgorithmRegistry.register(
+    name="pm_conn@0",
     kind=IdentityKind.ISOMER,
-    identity_fn=smg_conn_identity_fn,
-    orders={0, 1},
+    identity_fn=pm_conn_identity_fn,
     uses_graph=True,
 )
-"""Stereo-free canonical graph (kind: isomer; minima and first-order saddle points).
+"""Stereo-free canonical graph (kind: isomer; any point with a graph).
 
 It does not store the graph (`stores_graph=False`): the stored graph would be
 stereo-free, and `IdentityKind.graph_preference` ranks `isomer` above `graph`, so it
-would displace the stereo-aware graph (`smg_low_t@1` for a minimum, the interim
-`protomol_graph@0` for a TS) as the one a point reads and passes to its `uses_graph`
-algorithms. A reaction graph is put in its canonical direction first.
+would displace `pm_low_t@0`'s stereo graph as the one a point reads and passes to its
+`uses_graph` algorithms. A reaction graph is put in its canonical direction first.
 """
 
 
-def smg_low_t_identity_fn(
+def pm_low_t_identity_fn(
     geo: Geometry,
     gra: AnyGraph | None = None,
     other_geos: OtherGeometries = None,  # noqa: ARG001
@@ -395,31 +352,36 @@ def smg_low_t_identity_fn(
 
     The graph's sites are reassigned by `protomol.low_t` (pm P54, P57): a site the
     graph has keeps its parity, and a site the scheme adds gets its parity from the
-    geometry (pm P53), or stays undetermined where the coordinates don't decide it.
+    geometry (`protomol.with_parities`), or stays undetermined where the coordinates
+    don't decide it. A reaction graph's side slots are all read at the TS geometry
+    (pm P97), it is made the TS of its channel (`protomol.transition_state`, pm P74),
+    and it is put in its canonical direction, with `algorithm_cache["reversed"]`
+    saying whether it was reversed. Each enantiomer keeps its own value (pm P99).
 
     Raises:
-        ValueError: If no graph is given, or it is a reaction graph.
+        ValueError: If no graph is given.
     """
     if gra is None:
-        msg = "smg_low_t@1 needs a graph."
+        msg = "pm_low_t@0 needs a graph."
         raise ValueError(msg)
-    if not isinstance(gra, protomol.MolGraph | protomol.StereoMolGraph):
-        msg = "smg_low_t@1 takes a species graph, not a reaction graph."
-        raise ValueError(msg)  # noqa: TRY004  (an IdentityGenerationWarning)
-    return _graph_result(protomol.with_parities(protomol.low_t(gra), geo))
+    sg = protomol.with_parities(protomol.low_t(gra), geo)
+    if isinstance(sg, protomol.StereoReactionGraph):
+        sg = protomol.transition_state(sg)
+    return _graph_result(sg)
 
 
-smg_low_t = IdentityAlgorithmRegistry.register(
-    name="smg_low_t@1",
+pm_low_t = IdentityAlgorithmRegistry.register(
+    name="pm_low_t@0",
     kind=IdentityKind.LOW_T_STEREOISOMER,
-    identity_fn=smg_low_t_identity_fn,
-    orders={0},
+    identity_fn=pm_low_t_identity_fn,
     stores_graph=True,
 )
-"""Canonical graph under the low-T scheme (kind: low_t_stereoisomer; minima only;
-stores the graph).
+"""Canonical graph under the low-T scheme (kind: low_t_stereoisomer; any point with a
+graph; stores the graph).
 
-The stored graph of a minimum, and the one its `uses_graph` algorithms are passed
+A species graph gives a species value at any order (a conformational saddle point
+shares its species' bin), and a reaction graph gives the TS's value (pm P97, P98).
+It is the point's stored graph, and the one its `uses_graph` algorithms are passed
 on regeneration (`IdentityKind.graph_preference` ranks `low_t_stereoisomer` first).
 Unlike `rdkit_inchi`, it tells apart configurations that only interconvert at high
 temperature, such as the two invertomers of an amine N.
@@ -457,14 +419,13 @@ amchi_low_t = IdentityAlgorithmRegistry.register(
     name="amchi_low_t@0",
     kind=IdentityKind.LOW_T_STEREOISOMER,
     identity_fn=amchi_low_t_identity_fn,
-    orders={0, 1},
     uses_graph=True,
 )
-"""The AMChI under the low-T scheme (kind: low_t_stereoisomer; minima and first-order
-saddle points; doesn't store the graph).
+"""The AMChI under the low-T scheme (kind: low_t_stereoisomer; any point with a graph;
+doesn't store the graph).
 
 Computed by amchi from the bonds of the point's graph, so it agrees with the
 protomol identities on the bonds. A TS's value is direction-free (`/r2`): a TS and
 its reverse share it, and enantiomers don't (`/m`). It does not store the graph
-(`stores_graph=False`), so `smg_low_t@1` stays a minimum's stored graph.
+(`stores_graph=False`), so `pm_low_t@0` stays the point's stored graph.
 """
