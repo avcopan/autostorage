@@ -19,14 +19,14 @@ autostorage registers the following algorithms itself:
 | `rdkit_inchi` | `stereoisomer` | | Standard InChI, from `autogeom.inchi` |
 | `rdkit_smiles` | `stereoisomer` | `rdkit_inchi` | SMILES, from `autogeom.smiles` |
 | `hill_formula` | `formula` | `rdkit_inchi` | Formula in Hill order, from `autogeom.formula` |
-| `smg_conn@1` | `isomer` | | Canonical JSON of `protomol.without_stereo(gra)` (minima and first-order saddle points; a reaction graph in its canonical direction, `protomol.canonical_direction`), with the `atom_map`. It reads the graph but does not store it (see [Graphs](#graphs)) |
-| `smg_low_t@1` | `low_t_stereoisomer` | | Minima only: the canonical graph under the low-T scheme, `protomol.to_json` of `canonical_form` of `protomol.low_t(gra)`, with the `atom_map`. A site the graph has keeps its parity, and a site the scheme adds gets its parity from the geometry. It stores the graph (see [Graphs](#graphs)) |
-| `amchi_low_t@0` | `low_t_stereoisomer` | | Minima and first-order saddle points: the direction-free AMChI, computed by [amchi](https://github.com/avcopan/amchi) from the bonds of the point's graph, with the `atom_map`. A TS's value ends in `/r2`. It reads the graph but does not store it (see [AMChI](#amchi)) |
-| `protomol_graph@0` | `graph` | | Saddle points only: the point's reaction graph (canonical direction), canonicalized: `protomol.to_json` of `canonical_form(gra)`, with the `atom_map` (see [Graphs](#graphs)). Interim, until TS sites exist |
+| `pm_conn@0` | `isomer` | | Canonical JSON of `protomol.without_stereo(gra)` (a reaction graph in its canonical direction, `protomol.canonical_direction`), with the `atom_map`. It reads the graph but does not store it (see [Graphs](#graphs)) |
+| `pm_low_t@0` | `low_t_stereoisomer` | | The canonical graph under the low-T scheme: `protomol.with_parities(protomol.low_t(gra), geo)`, and for a reaction graph its `protomol.transition_state` in its canonical direction, as `protomol.to_json` of `canonical_form`, with the `atom_map`. It stores the graph (see [Graphs](#graphs)) |
+| `amchi_low_t@0` | `low_t_stereoisomer` | | The direction-free AMChI, computed by [amchi](https://github.com/avcopan/amchi) from the bonds of the point's graph, with the `atom_map`. A TS's value ends in `/r2`. It reads the graph but does not store it (see [AMChI](#amchi)) |
 
 When a `StationaryPointRow` is added through a `Database.session()`, an `IdentityRow` is attached to it for every registered algorithm, and regenerated if its geometry or `order` changes.
 Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn`, `rdkit_inchi`, and `rdkit_smiles`, are skipped for higher-order saddle points.
 Unrestricted algorithms such as `hill_formula` apply to all algorithms.
+The graph algorithms (`pm_conn@0`, `pm_low_t@0`, `amchi_low_t@0`) are not restricted by order: they apply to any point with a graph (see [Graphs](#graphs)).
 Stationary points with the same value share one `IdentityRow`.
 Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn` identity but have different `rdkit_inchi` identities.
 If an algorithm fails for a geometry (for example, InChI for a metal complex), an `IdentityGenerationWarning` is issued and that identity is skipped.
@@ -121,7 +121,9 @@ Identities are unique by algorithm and `value_hash` (SHA-256 of the value, `iden
 
 An identity function also receives `gra`, the protomol graph of the point, index-aligned with its geometry (atom `i` of the graph is atom `i` of the geometry), or `None`.
 The graph supplies what one geometry can't, such as the breaking and forming bonds of a transition state, or the stereo elements the user chose.
-The built-in algorithms other than `smg_conn@1`, `smg_low_t@1`, `amchi_low_t@0` and `protomol_graph@0` ignore it.
+The built-in algorithms other than `pm_conn@0`, `pm_low_t@0` and `amchi_low_t@0` ignore it.
+The graph's type, not the point's order, says what it is: a species graph (`MolGraph`, `StereoMolGraph`) gives a species value at any order, so a conformational saddle point shares its species' bin, and a reaction graph (`ReactionGraph`, `StereoReactionGraph`) gives a transition state's value.
+A reaction graph requires `order == 1` (a minimum can't be a transition state): any other order raises a `ValueError` on flush, whether the graph is pending or kept from storage across an order change.
 
 An algorithm that reads the graph is registered with `uses_graph=True`:
 
@@ -165,12 +167,14 @@ Without a graph:
 - a saddle point (`order != 0`) skips the graph algorithms, since its breaking and forming bonds can't be read from one geometry.
 
 If no graph can be perceived, an `IdentityGenerationWarning` is issued and the graph algorithms are skipped.
-Since `smg_conn@1` and `smg_low_t@1` are built in, every minimum without a graph has its graph perceived once (one Lewis-structure perception).
+Since `pm_conn@0` and `pm_low_t@0` are built in, every minimum without a graph has its graph perceived once (one Lewis-structure perception).
 
 An algorithm registered with `stores_graph=True` (which sets `uses_graph`) returns an `IdentityResult` whose value is the canonical graph (`protomol.to_json(canonical)`) and whose `atom_map` is the one from `protomol.canonical_form`.
-`smg_low_t@1` (for a minimum) and `protomol_graph@0` (for a saddle point) are; `smg_conn@1` is not, since its value is stereo-free and, being of kind `isomer`, would outrank `protomol_graph@0` as the graph a saddle point reads. The flag is mirrored into `IdentityAlgorithmRow.stores_graph`.
+`pm_low_t@0` is; `pm_conn@0` is not, since its value is stereo-free and, being of kind `isomer`, would outrank any `graph`-kind stored graph as the one a point reads. The flag is mirrored into `IdentityAlgorithmRow.stores_graph`.
 
-`smg_low_t@1` reassigns the graph's stereo sites with the low-T scheme (`protomol.low_t`, protomol P54 and P57): it keeps the sites the graph shares with the scheme, with their parities, drops the others, and reads the parity of each added site from the geometry. So a plain `MolGraph` gives the same value as the perceived graph, and the two N invertomers of an amine get different values, though `rdkit_inchi` gives them one.
+`pm_low_t@0` reassigns the graph's stereo sites with the low-T scheme (`protomol.low_t`, protomol P54 and P57): it keeps the sites the graph shares with the scheme, with their parities, drops the others, and reads the parity of each added site from the geometry (`protomol.with_parities`). So a plain `MolGraph` gives the same value as the perceived graph, and the two N invertomers of an amine get different values, though `rdkit_inchi` gives them one.
+
+For a transition state, `pm_low_t@0` reads every side slot of the reaction graph at the saddle point's own geometry (protomol P97), makes it the TS of its channel (`protomol.transition_state`, which leaves undetermined what the TS doesn't fix), and puts it in its canonical direction, recording `algorithm_cache["reversed"]`. So a TS and its reverse share one value, and its mirror image has its own (protomol P99). The stored graph is that TS graph, in the direction the point was given: `stp.graph` of a TS is `pm_low_t@0`'s graph, not the graph passed in.
 
 ### AMChI
 
@@ -178,7 +182,7 @@ An algorithm registered with `stores_graph=True` (which sets `uses_graph`) retur
 amchi reads only the graph's `symbols`, `bonds`, `breaking`, `forming` and `charge`, so the AMChI and the protomol identities agree on the bonds; it perceives its own stereo candidates from them and reads their parities from the geometry (for a TS, the saddle point's).
 Its value is **direction-free**: a TS's string ends in `/r2` instead of the `r0` or `r1` of a directed AMChI, so a TS and its reverse share one value, and no `reversed` flag is stored. Enantiomers keep separate values (`/m`).
 A minimum's value starts `AMChI=2S/`; a saddle point gets one only when given its reaction graph.
-It doesn't store the graph (`stores_graph=False`), so `smg_low_t@1` stays a minimum's stored graph.
+It doesn't store the graph (`stores_graph=False`), so `pm_low_t@0` stays the point's stored graph.
 A charged point (formal charges are out of scope), or one whose stereocenter has an ill-defined parity, skips it with an `IdentityGenerationWarning`.
 
 ### The durable graph
@@ -192,7 +196,7 @@ A point's graph is stored through its `stores_graph` links: `stp.graph` is
 It is computed on each read, so it can't go stale.
 If a point has several `stores_graph` links, the kind decides, following the hierarchy (`IdentityKind.graph_preference`): `low_t_stereoisomer` first, then down the ladder (`stereoisomer`, `isomer`, `formula`), then `conformer`, then the off-ladder `graph`; ties go to the first by algorithm name.
 The ladder itself is `IDENTITY_KIND_LADDER`, and `IdentityKind.rank` gives a kind's place on it.
-A minimum stored without a graph gets the perceived one, so its `stp.graph` is that: its `smg_low_t@1` graph, which ranks first.
+A minimum stored without a graph gets the perceived one, so its `stp.graph` is that: its `pm_low_t@0` graph, which ranks first.
 
 - **A new graph overwrites.** Setting `stp.graph` on a stored point marks it dirty; on flush only its `uses_graph` identities are regenerated, and its other links are kept as they are. The old `IdentityRow`s stay, as identities are never deleted.
 - **A new geometry or `order`** regenerates every identity. Each `uses_graph` algorithm gets the stored graph (a `stores_graph` algorithm its own link's, else the preferred one), read before the old links are cleared. It is kept if the new geometry has the same symbols in the same order; otherwise a minimum gets a perceived graph and a saddle point skips the graph algorithms. Changing only the `order` keeps the graph.

@@ -20,7 +20,7 @@ from autogeom import (
     ureg,
     vibrational_analysis,
 )
-from protomol import AnyGraph, from_geometry
+from protomol import AnyGraph, ReactionGraph, StereoReactionGraph, from_geometry
 from sqlalchemy import event, inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper, UOWTransaction, aliased
@@ -540,6 +540,35 @@ def verify_valid_stationary_has_hessian(
                 f"Hessian attached to its geometry (geometry_id={geo_row.id})"
             )
             raise ValueError(msg)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_reaction_graph_order_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Check that a stationary point with a reaction graph has order 1 (pm P98).
+
+    The graph checked is the pending one, else, if the order changed, the stored
+    one. A minimum can't be a transition state, and a higher-order saddle point with
+    a reaction graph has no case yet.
+
+    Raises:
+        ValueError: If a point's graph is a reaction graph and its order isn't 1.
+    """
+    for stp in (*session.new, *session.dirty):
+        if not isinstance(stp, StationaryPointRow) or stp.order == 1:
+            continue
+        gra = stp.pending_graph
+        if gra is None and _has_changes(stp, "order"):
+            gra = stp.graph
+        if isinstance(gra, ReactionGraph | StereoReactionGraph):
+            msg = (
+                f"StationaryPointRow {stp.id} has order {stp.order}, but its graph "
+                "is a reaction graph, which needs order 1."
+            )
+            raise ValueError(msg)  # noqa: TRY004  (an order mismatch, per pm P98)
 
 
 @event.listens_for(AutostorageSession, "before_flush")

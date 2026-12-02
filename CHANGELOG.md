@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- **Transition-state identities in `pm_low_t@0`** (pm P97, P99): given a reaction graph, the value is `canonical_direction(transition_state(with_parities(low_t(rxn), geo)))`, from the reaction graph and the saddle point's own geometry, with `algorithm_cache["reversed"]`. A TS and its reverse share it; enantiomers don't. It is the TS's stored graph, so `stp.graph` of a TS is its TS graph (side slots the TS doesn't fix undetermined).
+- A stationary point whose graph is a reaction graph must have `order == 1`: any other order raises a `ValueError` on flush (pm P98), for a pending graph or a stored one kept across an order change.
+
+### Changed
+- **Renamed:** `smg_low_t@1` is `pm_low_t@0` and `smg_conn@1` is `pm_conn@0` (`autostorage.pm_low_t`, `autostorage.pm_conn`; pm P93, versions `@0` while the scheme still changes). Their values are unchanged; databases are rebuilt rather than migrated.
+- **The graph algorithms gate on the graph type, not the order** (pm P98): `pm_low_t@0`, `pm_conn@0` and `amchi_low_t@0` have no `orders` restriction. A species graph gives a species value at any order, so a conformational saddle point gets `pm_low_t@0` and shares its species' bin.
+- Pins `protomol==0.0.5` (was `>=0.0.3`). `smg_low_t@1` (now `pm_low_t@0`) reads the parities of the sites `low_t` adds with protomol's public `with_parities` instead of the removed private helper; stored values are unchanged.
+
+### Removed
+- The interim `protomol_graph@0` (`autostorage.protomol_graph`) and `identity.SADDLE_ORDERS`: `pm_low_t@0` stores a TS's graph.
 
 ## [0.0.25] - 2026-11-30
 ### Added

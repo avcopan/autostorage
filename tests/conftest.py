@@ -3,7 +3,9 @@
 import itertools
 from collections.abc import Callable
 
+import protomol
 import pytest
+from autogeom import Geometry
 
 from autostorage.models import (
     CalculationRow,
@@ -16,6 +18,36 @@ from autostorage.models import (
 # Local, git-ignored scratch scripts (see .gitignore) are not tests, but
 # `--doctest-modules` would otherwise import (and run) them.
 collect_ignore_glob = ["scratch*"]
+
+_TS_GRAPH = (
+    '{"type": "ReactionGraph", "symbols": ["C", "C", "C", "O", "H", "H", "H", "H", '
+    '"H", "H"], "bonds": [[0, 1], [0, 2], [0, 3], [0, 5], [0, 6], [1, 7], [1, 8], '
+    '[1, 9], [2, 3], [2, 4], [2, 6]], "charge": 0, "spin": 0, "breaking": [[0, 6]], '
+    '"forming": [[0, 3], [2, 6]]}'
+)
+_TS_COORDINATES = [
+    [-0.461, -0.6904, -0.1063],
+    [-1.4824, 0.3368, 0.0885],
+    [0.9638, -0.4233, 0.1414],
+    [1.1948, 0.8514, -0.1552],
+    [1.52, -1.14, -0.5125],
+    [-0.7631, -1.5954, -0.6368],
+    [1.2184, -0.79, 1.1776],
+    [-1.6979, 0.8446, -0.8627],
+    [-2.4262, -0.1232, 0.4015],
+    [-1.1255, 1.1143, 0.7667],
+]
+
+
+@pytest.fixture
+def ts_point() -> tuple[Geometry, protomol.ReactionGraph]:
+    """A chiral TS and its reaction graph: RGD1 MR_3080_0, propanal to methyloxirane."""
+    rxn = protomol.from_json(_TS_GRAPH)
+    assert isinstance(rxn, protomol.ReactionGraph)
+    geo = Geometry(
+        symbols=list(rxn.symbols), coordinates=_TS_COORDINATES, charge=0, spin=0
+    )
+    return geo, rxn
 
 
 @pytest.fixture
