@@ -9,8 +9,8 @@ authors = [
     {name = "Troy N. Smith", email = "troy.smith@uga.edu"},
 ]
 dependencies = [
-    "amchi>=0.0.2",
-    "autogeom>=0.0.6",
+    "amchi==0.0.2",
+    "autogeom==0.0.6",
     "pint>=0.24",
     "protomol==0.0.5",
     # 2.10.0 breaks `default_factory` in SQLModel table rows (fixed in 2.10.1)
