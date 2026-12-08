@@ -10,7 +10,7 @@ authors = [
 ]
 dependencies = [
     "amchi==0.0.2",
-    "autogeom[rd]==0.0.6",  # rd: the InChI and SMILES identities
+    "autogeom[rd]==0.0.7",  # rd: the InChI and SMILES identities
     "pint>=0.24",
     "protomol==0.0.5",
     "py3dmol>=2.5",  # `TrajectoryRow` animations
