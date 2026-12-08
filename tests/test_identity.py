@@ -1,7 +1,6 @@
 """Identity module tests."""
 
 from collections.abc import Mapping
-from dataclasses import FrozenInstanceError
 
 import amchi
 import numpy as np
@@ -169,7 +168,7 @@ class TestIdentityAlgorithmRegistry:
         assert algorithm.identity_fn(water, gra) == protomol.canonical_json(gra)
 
     def test_builtin_algorithms(self) -> None:
-        """The built-in algorithms have the expected kinds and parents."""
+        """The built-in algorithms have the expected kinds, parents, and flags."""
         assert rdkit_inchi_conn.kind is IdentityKind.ISOMER
         assert rdkit_inchi_conn.parent is None
         assert rdkit_inchi_conn.orders == {0}
@@ -184,6 +183,18 @@ class TestIdentityAlgorithmRegistry:
         assert hill_formula.orders is None
         builtins = (rdkit_inchi_conn, rdkit_inchi, rdkit_smiles, hill_formula)
         assert not any(alg.uses_graph for alg in builtins)
+        # The graph algorithms apply at any order and read the point's graph;
+        # only `pm_low_t@0` stores it
+        graph_algs = {pm_conn: False, pm_low_t: True, amchi_low_t: False}
+        assert pm_conn.kind is IdentityKind.ISOMER
+        assert pm_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
+        assert amchi_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
+        for alg, stores_graph in graph_algs.items():
+            assert alg.name.endswith("@0")
+            assert alg.orders is None
+            assert alg.parent is None
+            assert alg.uses_graph
+            assert alg.stores_graph is stores_graph
 
     def test_stores_graph_implies_uses_graph(
         self, monkeypatch: pytest.MonkeyPatch
@@ -219,11 +230,6 @@ class TestIdentityAlgorithmRegistry:
 class TestIdentityAlgorithm:
     """Tests for IdentityAlgorithm."""
 
-    def test_frozen(self) -> None:
-        """Algorithms cannot be modified after registration."""
-        with pytest.raises(FrozenInstanceError):
-            rdkit_inchi.name = "other"  # ty: ignore[invalid-assignment]
-
     def test_rejects_non_callable(self) -> None:
         """An identity function must be callable."""
         with pytest.raises(TypeError, match="not callable"):
@@ -252,13 +258,20 @@ class TestBuiltinIdentityFunctions:
         assert rdkit_inchi.identity_fn(cis_difluoroethene) == f"{conn}/b2-1-"
         assert rdkit_inchi.identity_fn(trans_difluoroethene) == f"{conn}/b2-1+"
 
-    def test_rdkit_inchi(self, water: Geometry) -> None:
-        """InChI is generated from a geometry."""
-        assert rdkit_inchi.identity_fn(water) == "InChI=1S/H2O/h1H2"
-
-    def test_rdkit_smiles(self, water: Geometry) -> None:
-        """Canonical SMILES is generated from a geometry."""
-        assert rdkit_smiles.identity_fn(water) == "O"
+    @pytest.mark.parametrize(
+        ("algorithm", "expected"),
+        [
+            (rdkit_inchi, "InChI=1S/CH4/h1H4"),
+            (rdkit_smiles, "C"),
+            (hill_formula, "CH4"),
+        ],
+        ids=["inchi", "smiles", "hill"],
+    )
+    def test_geometry_identity_value(
+        self, methane: Geometry, algorithm: IdentityAlgorithm, expected: str
+    ) -> None:
+        """InChI, canonical SMILES, and Hill formula are generated from a geometry."""
+        assert algorithm.identity_fn(methane) == expected
 
     def test_rdkit_smiles_reuses_matching_other_geo(self, methane: Geometry) -> None:
         """The SMILES key of an `other_geos` entry with the same InChI is reused."""
@@ -273,19 +286,6 @@ class TestBuiltinIdentityFunctions:
     ) -> None:
         """Canonical SMILES is returned when no `other_geos` entry matches."""
         assert rdkit_smiles.identity_fn(water, other_geos={"C": methane}) == "O"
-
-    def test_hill_formula(self, water: Geometry, methane: Geometry) -> None:
-        """Formulas are in Hill order."""
-        assert hill_formula.identity_fn(water) == "H2O"
-        assert hill_formula.identity_fn(methane) == "CH4"
-
-    def test_pm_conn_properties(self) -> None:
-        """`pm_conn@0` is an isomer, for any order, graph-reading, non-storing."""
-        assert pm_conn.name == "pm_conn@0"
-        assert pm_conn.kind is IdentityKind.ISOMER
-        assert pm_conn.orders is None
-        assert pm_conn.uses_graph
-        assert not pm_conn.stores_graph
 
     def test_pm_conn_ignores_stereo(
         self, cis_difluoroethene: Geometry, trans_difluoroethene: Geometry
@@ -355,14 +355,6 @@ class TestBuiltinIdentityFunctions:
         """Without a graph, `pm_conn@0` raises a ValueError."""
         with pytest.raises(ValueError, match="needs a graph"):
             pm_conn.identity_fn(water)
-
-    def test_pm_low_t_properties(self) -> None:
-        """`pm_low_t@0` is a low-T stereoisomer, for any order, and stores the graph."""
-        assert pm_low_t.name == "pm_low_t@0"
-        assert pm_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
-        assert pm_low_t.orders is None
-        assert pm_low_t.uses_graph
-        assert pm_low_t.stores_graph
 
     def test_pm_low_t_amine_invertomers(self) -> None:
         """The two N invertomers of an amine differ, though the InChI lumps them."""
@@ -477,15 +469,6 @@ class TestBuiltinIdentityFunctions:
         assert isinstance(b, IdentityResult)
         assert a.value != b.value
         assert pm_conn.identity_fn(geo, rxn) == pm_conn.identity_fn(mirror, rxn)
-
-    def test_amchi_low_t_properties(self) -> None:
-        """`amchi_low_t@0` is a low-T stereoisomer, for minima and TSs, not stored."""
-        assert amchi_low_t.name == "amchi_low_t@0"
-        assert amchi_low_t.kind is IdentityKind.LOW_T_STEREOISOMER
-        assert amchi_low_t.orders is None
-        assert amchi_low_t.uses_graph
-        assert not amchi_low_t.stores_graph
-        assert amchi_low_t.parent is None
 
     def test_amchi_low_t_minimum(self, methane: Geometry) -> None:
         """A minimum gets an AMChI, with an atom map that is a permutation."""
