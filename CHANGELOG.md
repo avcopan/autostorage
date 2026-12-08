@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Changed
+- Depends on autogeom's core release: `autogeom[rd]` (RDKit is an optional extra there now; autostorage needs it for the InChI and SMILES identities), and `py3dmol` directly, for `TrajectoryRow.view`. `GeometryRow.coordinates` is `autogeom.types.Coordinates` (was `CoordinatesField`); stored values and serialization are unchanged.
 
 ## [0.0.26] - 2026-12-01
 ### Added
