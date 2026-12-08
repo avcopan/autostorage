@@ -4,14 +4,14 @@ import hashlib
 import json
 import uuid
 from collections.abc import Iterable, Sequence
-from typing import Any, Self
+from typing import Annotated, Any, Self
 
 import numpy as np
 import numpy.typing as npt
 import pint
 import py3Dmol
 from autogeom import Geometry, angle, dihedral, distance, ureg
-from autogeom.types import CoordinatesField
+from autogeom.types import FloatArray, Len, Shape, Units
 from protomol import AnyGraph, from_json, relabel, reverse
 from sqlalchemy import inspect
 from sqlalchemy.ext.mutable import MutableDict
@@ -314,8 +314,9 @@ class GeometryRow(SQLModel, Geometry, table=True):
     model_config = SQLModelConfig(arbitrary_types_allowed=True)
 
     id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True)
-    symbols: list[str] = Field(sa_column=Column(JSON))
-    coordinates: CoordinatesField = Field(
+    # Redeclared for their columns, with `Geometry`'s types (`N` is its atom count)
+    symbols: Annotated[list[str], Len("N")] = Field(sa_column=Column(JSON))
+    coordinates: Annotated[FloatArray, Shape("N", 3), Units("angstrom")] = Field(
         sa_column=Column(CompressedArrayTypeDecorator())
     )
     charge: int = 0

@@ -13,13 +13,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pint
 from amchi import AmchiError
-from autogeom import (
-    GeometryConversionError,
-    PESPoint,
-    stationary_point_order,
-    ureg,
-    vibrational_analysis,
-)
+from autogeom import GeometryConversionError, ureg
+from autogeom.vib import PESPoint, stationary_point_order, vibrational_analysis
 from protomol import AnyGraph, ReactionGraph, StereoReactionGraph, from_geometry
 from sqlalchemy import event, inspect
 from sqlalchemy.engine import Connection
@@ -581,8 +576,9 @@ def validate_stationary_order_before_flush(
 
     Runs for new or modified stationary points, and for those whose geometry gains,
     changes, or loses a Hessian. A point is validated if every Hessian of its geometry
-    has `order` negative eigenvalues (`autogeom.stationary_point_order`); otherwise it
-    is not, with a `StationaryOrderWarning`. Pseudo stationary points are skipped.
+    has `order` negative eigenvalues (`autogeom.vib.stationary_point_order`);
+    otherwise it is not, with a `StationaryOrderWarning`. Pseudo stationary points are
+    skipped.
     """
     pending = _pending(session, StationaryPointRow)
     points = {id(stp): stp for stp in pending}

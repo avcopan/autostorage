@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Changed
+- Depends on autogeom's core release: `autogeom[rd]==0.0.7` (RDKit is an optional extra there now; autostorage needs it for the InChI and SMILES identities), and `py3dmol` directly, for `TrajectoryRow.view`. `GeometryRow` declares `symbols` and `coordinates` with autogeom's shape types (`Len(N)`, `Shape(N, 3)`, `Units("angstrom")`, replacing `CoordinatesField`), as `Geometry` does; stored values and serialization are unchanged, and a symbol/coordinate count mismatch now raises a `ShapeError` message ("Dimension 'N' ...").
 
 ## [0.0.26] - 2026-12-01
 ### Added
