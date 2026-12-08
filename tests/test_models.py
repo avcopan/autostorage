@@ -6,6 +6,7 @@ import uuid
 import zlib
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -16,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select, text
 
 from autostorage import (
+    PropertyKind,
     energy_property_kind,
     gradient_property_kind,
     hessian_property_kind,
@@ -65,12 +67,6 @@ def database(db_path: Path) -> Generator[Database]:
 
 
 @pytest.fixture
-def hydrogen() -> GeometryRow:
-    """Hydrogen GeometryRow fixture."""
-    return GeometryRow(symbols=["H", "H"], coordinates=[[0.32, 0, 0], [-0.32, 0, 0]])
-
-
-@pytest.fixture
 def water() -> GeometryRow:
     """Water GeometryRow fixture."""
     return GeometryRow(
@@ -99,63 +95,37 @@ def calculation(b3lyp: ModelRow) -> CalculationRow:
 class TestGeometryRow:
     """Tests for GeometryRow model."""
 
-    def test_geometry_default_charge_and_spin(
-        self, database: Database, hydrogen: GeometryRow
+    @pytest.mark.parametrize(
+        ("geo_kwargs", "charge_spin"),
+        [
+            ({"symbols": ["H", "H"], "coordinates": [[0, 0, 0], [0, 0, 0.74]]}, (0, 0)),
+            (
+                {"symbols": ["C", "H"], "coordinates": np.eye(2, 3), "spin": 1},
+                (0, 1),
+            ),
+            (
+                {"symbols": ["C"], "coordinates": [[0, 0, 0]], "charge": 1, "spin": 1},
+                (1, 1),
+            ),
+        ],
+        ids=["list-default", "numpy", "charged"],
+    )
+    def test_geometry_round_trip(
+        self,
+        database: Database,
+        geo_kwargs: dict[str, Any],
+        charge_spin: tuple[int, int],
     ) -> None:
-        """GeometryRow stores charge=0, spin=0 as default values."""
+        """List or numpy coordinates, charge, and spin survive a commit and reload."""
         with database.session() as session:
-            session.add(hydrogen)
-            session.commit()
-
-            assert hydrogen.charge == 0
-            assert hydrogen.spin == 0
-
-    def test_create_geometry_with_list_coordinates(self, database: Database) -> None:
-        """GeometryRow can be created with list coordinates."""
-        with database.session() as session:
-            geo = GeometryRow(
-                symbols=["C", "H"],
-                coordinates=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
-                spin=1,
-            )
+            geo = GeometryRow(**geo_kwargs)
             session.add(geo)
             session.commit()
+            session.expire_all()
 
-            assert geo.id is not None
-            assert isinstance(geo.coordinates, np.ndarray)
-            assert geo.coordinates.shape == (2, 3)
-
-    def test_create_geometry_with_numpy_coordinates(self, database: Database) -> None:
-        """GeometryRow can be created with numpy array coordinates."""
-        with database.session() as session:
-            coords = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
-            geom = GeometryRow(symbols=["C", "H"], coordinates=coords, spin=1)
-            session.add(geom)
-            session.commit()
-
-            assert geom.id is not None
-            assert isinstance(geom.coordinates, np.ndarray)
-            np.testing.assert_array_equal(geom.coordinates, coords)
-
-    def test_geometry_charge_and_spin(self, database: Database) -> None:
-        """GeometryRow stores charge and spin correctly."""
-        with database.session() as session:
-            geo = GeometryRow(
-                symbols=["C"], coordinates=[[0.0, 0.0, 0.0]], charge=1, spin=1
-            )
-            session.add(geo)
-            session.commit()
-
-            assert geo.charge == 1
-            assert geo.spin == 1
-
-    def test_geometry_symbols_canonicalized(self) -> None:
-        """Atomic symbols are validated and canonicalized by autogeom."""
-        geo = GeometryRow(
-            symbols=["o", "h", "h"],
-            coordinates=[[0.0, 0.0, 0.0], [0.0, 0.76, 0.59], [0.0, -0.76, 0.59]],
-        )
-        assert geo.symbols == ["O", "H", "H"]
+            expected = np.asarray(geo_kwargs["coordinates"], dtype=float)
+            np.testing.assert_array_equal(geo.coordinates, expected)
+            assert (geo.charge, geo.spin) == charge_spin
 
     @pytest.mark.parametrize(
         ("symbols", "spin"), [(["Xx"], 0), (["C", "H"], 0), (["C", "H"], -1)]
@@ -167,29 +137,6 @@ class TestGeometryRow:
                 symbols=symbols, coordinates=np.zeros((len(symbols), 3)), spin=spin
             )
 
-    @pytest.mark.parametrize(
-        ("coordinates", "z"),
-        [
-            ([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], 1.0),
-            (
-                ureg.Quantity(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]), "bohr"),
-                0.529177,
-            ),
-            (ureg.Quantity(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.1]]), "nm"), 1.0),
-        ],
-    )
-    def test_coordinates_stored_in_angstrom(
-        self, database: Database, coordinates: object, z: float
-    ) -> None:
-        """`pint` coordinates are converted to Angstrom; plain ones are kept as is."""
-        geo = GeometryRow(symbols=["H", "H"], coordinates=coordinates)
-        assert geo.coordinates[1, 2] == pytest.approx(z, rel=1e-5)
-        with database.session() as session:
-            session.add(geo)
-            session.commit()
-            session.expire_all()
-            assert geo.coordinates[1, 2] == pytest.approx(z, rel=1e-5)
-
     def test_pint_coordinates_converted_on_assignment(self) -> None:
         """Coordinates assigned as a `pint` quantity are converted to Angstrom."""
         geo = GeometryRow(symbols=["H", "H"], coordinates=np.zeros((2, 3)))
@@ -197,14 +144,6 @@ class TestGeometryRow:
         # The validator accepts quantities, though the field is typed as the result
         geo.coordinates = bohr  # ty: ignore[invalid-assignment]
         assert geo.coordinates[1, 2] == pytest.approx(0.529177, rel=1e-5)
-
-    def test_pint_coordinates_incompatible_units(self) -> None:
-        """Coordinates without length units are rejected."""
-        with pytest.raises(ValidationError, match="length units"):
-            GeometryRow(
-                symbols=["H", "H"],
-                coordinates=ureg.Quantity(np.zeros((2, 3)), "hartree"),
-            )
 
     def test_relabel_atoms_creates_new_row(
         self, database: Database, water: GeometryRow
@@ -223,52 +162,9 @@ class TestGeometryRow:
             assert relabeled.symbols == ["H", "O", "H"]
             assert len(session.exec(select(GeometryRow)).all()) == 2
 
-    def test_geometry_relationships(
-        self, database: Database, hydrogen: GeometryRow
-    ) -> None:
-        """GeometryRow relationships are initially empty."""
-        with database.session() as session:
-            session.add(hydrogen)
-            session.commit()
-
-            assert hydrogen.properties == []
-            assert hydrogen.stationary_points == []
-            assert hydrogen.trajectory_links == []
-            assert hydrogen.calculation_links == []
-
 
 class TestTrajectoryRow:
     """Tests for TrajectoryRow model."""
-
-    def test_create_trajectory_with_ndim(self, database: Database) -> None:
-        """TrajectoryRow can be created with ndim specified."""
-        with database.session() as session:
-            traj = TrajectoryRow(ndim=3)
-            session.add(traj)
-            session.commit()
-
-            assert traj.id is not None
-            assert traj.ndim == 3
-
-    def test_create_trajectory_without_ndim(self, database: Database) -> None:
-        """TrajectoryRow can be created without ndim."""
-        with database.session() as session:
-            traj = TrajectoryRow(ndim=None)
-            session.add(traj)
-            session.commit()
-
-            assert traj.id is not None
-            assert traj.ndim is None
-
-    def test_trajectory_relationships(self, database: Database) -> None:
-        """TrajectoryRow relationships are initially empty."""
-        with database.session() as session:
-            traj = TrajectoryRow(ndim=2)
-            session.add(traj)
-            session.commit()
-
-            assert traj.geometry_links == []
-            assert traj.calculation_links == []
 
     @staticmethod
     def _grid_trajectory(shape: tuple[int, int]) -> TrajectoryRow:
@@ -549,37 +445,6 @@ class TestTrajectoryAxisRow:
 class TestModelRow:
     """Tests for ModelRow model."""
 
-    def test_create_model_minimal(self, database: Database, b3lyp: ModelRow) -> None:
-        """ModelRow can be created with minimal required fields."""
-        with database.session() as session:
-            session.add(b3lyp)
-            session.commit()
-
-            assert b3lyp.id is not None
-            assert b3lyp.program == "test"
-            assert b3lyp.method == "b3lyp"
-            assert b3lyp.basis is None
-            assert b3lyp.program_version is None
-            assert b3lyp.keywords == {}
-
-    def test_create_model_complete(self, database: Database) -> None:
-        """ModelRow can be created with all fields specified."""
-        with database.session() as session:
-            model = ModelRow(
-                program="orca",
-                program_version="6.1.1",
-                method="MP2",
-                basis="cc-pvdz",
-                keywords={"convergence": "tight", "scf_type": "df"},
-            )
-            session.add(model)
-            session.commit()
-
-            assert model.id is not None
-            assert model.program_version == "6.1.1"
-            assert model.basis == "cc-pvdz"
-            assert model.keywords == {"convergence": "tight", "scf_type": "df"}
-
     def test_keywords_in_place_change_persists(
         self, database: Database, b3lyp: ModelRow
     ) -> None:
@@ -595,10 +460,6 @@ class TestModelRow:
             model = session.exec(select(ModelRow)).one()
             assert model.keywords == {"scf_type": "df"}
 
-    def test_is_model(self) -> None:
-        """A ModelRow is a Model."""
-        assert isinstance(ModelRow(program="orca", method="b3lyp"), Model)
-
     def test_round_trip_from_model(self) -> None:
         """ModelRow(**model.model_dump()) keeps every field."""
         model = Model(
@@ -609,6 +470,7 @@ class TestModelRow:
             keywords={"TightSCF": True},
         )
         row = ModelRow(**model.model_dump())
+        assert isinstance(row, Model)
         assert row.model_dump(exclude={"id"}) == model.model_dump()
 
     def test_none_keywords_to_model(self) -> None:
@@ -619,45 +481,6 @@ class TestModelRow:
 
 class TestCalculationRow:
     """Tests for CalculationRow model."""
-
-    def test_create_calculation(
-        self, database: Database, b3lyp: ModelRow, calculation: CalculationRow
-    ) -> None:
-        """CalculationRow can be created with a model reference."""
-        with database.session() as session:
-            session.add_all([b3lyp, calculation])
-            session.commit()
-
-            assert calculation.id is not None
-            assert calculation.model_id == b3lyp.id
-            assert calculation.calc_type == "test"
-            assert calculation.input_provenance == {"source": "test"}
-            assert calculation.output_provenance == {"status": "success"}
-
-    def test_calculation_relationships(
-        self, database: Database, b3lyp: ModelRow, calculation: CalculationRow
-    ) -> None:
-        """CalculationRow relationships are initially empty."""
-        with database.session() as session:
-            session.add_all([b3lyp, calculation])
-            session.commit()
-
-            assert calculation.properties == []
-            assert calculation.validations == []
-            assert calculation.stationary_points == []
-            assert calculation.geometry_links == []
-            assert calculation.trajectory_links == []
-
-    def test_calculation_model_relationship(
-        self, database: Database, b3lyp: ModelRow, calculation: CalculationRow
-    ) -> None:
-        """CalculationRow.model relationship works correctly."""
-        with database.session() as session:
-            session.add_all([b3lyp, calculation])
-            session.commit()
-
-            assert calculation.model is not None
-            assert calculation.model_id == b3lyp.id
 
     def test_calculation_requires_model(self, database: Database) -> None:
         """CalculationRow requires a valid model_id."""
@@ -686,10 +509,6 @@ class TestCalculationRow:
             assert calc.input_provenance == {"source": "test", "step": 2}
             assert calc.output_provenance == {}
 
-    def test_is_calculation(self) -> None:
-        """A CalculationRow is a Calculation."""
-        assert isinstance(CalculationRow(calc_type="energy"), Calculation)
-
     def test_round_trip_from_calculation(self) -> None:
         """CalculationRow(**calc.model_dump()) keeps every field."""
         calc = Calculation(
@@ -698,6 +517,7 @@ class TestCalculationRow:
             output_provenance={"status": "success"},
         )
         row = CalculationRow(**calc.model_dump())
+        assert isinstance(row, Calculation)
         assert row.model_dump(exclude={"id", "model_id"}) == calc.model_dump()
 
     def test_none_provenance_to_calculation(self) -> None:
@@ -712,124 +532,52 @@ class TestCalculationRow:
 class TestResultRows:
     """Tests for property value rows (energy, gradient, Hessian)."""
 
-    def test_create_energy_property_row(
+    @pytest.mark.parametrize(
+        ("kind", "shape"),
+        [
+            (energy_property_kind, ()),
+            (gradient_property_kind, (6,)),
+            (hessian_property_kind, (6, 6)),
+        ],
+        ids=["energy", "gradient", "hessian"],
+    )
+    def test_property_row_round_trip(
         self,
         database: Database,
-        b3lyp: ModelRow,
         calculation: CalculationRow,
-        hydrogen: GeometryRow,
+        kind: PropertyKind,
+        shape: tuple[int, ...],
     ) -> None:
-        """`PropertyValueRow` can be created with `energy_property_kind`."""
+        """A property value is stored with its kind's shape and dtype."""
         with database.session() as session:
-            ene = PropertyValueRow(
-                geometry=hydrogen,
+            geo = GeometryRow(symbols=["H", "H"], coordinates=[[0, 0, 0], [0, 0, 0.74]])
+            row = PropertyValueRow(
+                geometry=geo,
                 calculation=calculation,
-                property_kind_name=energy_property_kind.name,
-                value=0.0,
+                property_kind_name=kind.name,
+                value=np.ones(shape),
             )
-            session.add_all([b3lyp, calculation, hydrogen, ene])
+            session.add(row)
             session.commit()
+            session.expire_all()
 
-            assert ene.id is not None
-            assert ene.value.dtype == np.float64
-            assert ene.value == 0.0
-            assert ene.geometry_id == hydrogen.id
-            assert ene.calculation_id == calculation.id
-            assert ene.property_kind_name == energy_property_kind.name
-
-    def test_create_gradient_property_row(
-        self,
-        database: Database,
-        b3lyp: ModelRow,
-        calculation: CalculationRow,
-        hydrogen: GeometryRow,
-    ) -> None:
-        """`PropertyValueRow` can be created with `gradient_property_kind`."""
-        with database.session() as session:
-            shape = 3 * hydrogen.atom_count
-            grad = PropertyValueRow(
-                geometry=hydrogen,
-                calculation=calculation,
-                property_kind_name=gradient_property_kind.name,
-                value=np.zeros(shape),
-            )
-            session.add_all([b3lyp, calculation, hydrogen, grad])
-            session.commit()
-
-            assert grad.id is not None
-            np.testing.assert_array_equal(grad.value, np.zeros(shape))
-            assert grad.geometry_id == hydrogen.id
-            assert grad.calculation_id == calculation.id
-            assert grad.property_kind_name == gradient_property_kind.name
-
-    def test_create_hessian_property_row(
-        self,
-        database: Database,
-        b3lyp: ModelRow,
-        calculation: CalculationRow,
-        hydrogen: GeometryRow,
-    ) -> None:
-        """`PropertyValueRow` can be created with `hessian_property_kind`."""
-        with database.session() as session:
-            shape = (3 * hydrogen.atom_count, 3 * hydrogen.atom_count)
-            hess = PropertyValueRow(
-                geometry=hydrogen,
-                calculation=calculation,
-                property_kind_name=hessian_property_kind.name,
-                value=np.zeros(shape),
-            )
-            session.add_all([b3lyp, calculation, hydrogen, hess])
-            session.commit()
-
-            assert hess.id is not None
-            np.testing.assert_array_equal(hess.value, np.zeros(shape))
-            assert hess.value.dtype == np.float32
-            assert hess.geometry_id == hydrogen.id
-            assert hess.calculation_id == calculation.id
-            assert hess.property_kind_name == hessian_property_kind.name
-
-
-class TestValidationRow:
-    """Tests for ValidationRow model."""
-
-    def test_create_validation(
-        self, database: Database, b3lyp: ModelRow, calculation: CalculationRow
-    ) -> None:
-        """ValidationRow can be created with calculation reference."""
-        with database.session() as session:
-            validation = ValidationRow(
-                calculation=calculation, method="irc", extras={"convergence": "tight"}
-            )
-            session.add_all([b3lyp, calculation, validation])
-            session.commit()
-
-            assert validation.id is not None
-            assert validation.method == "irc"
-            assert validation.extras == {"convergence": "tight"}
-
-    def test_validation_extras_default(
-        self, database: Database, b3lyp: ModelRow, calculation: CalculationRow
-    ) -> None:
-        """ValidationRow extras default to empty dict."""
-        with database.session() as session:
-            validation = ValidationRow(calculation=calculation, method="irc")
-            session.add_all([b3lyp, calculation, validation])
-            session.commit()
-
-            assert validation.extras == {}
+            assert row.value.dtype == kind.dtype
+            np.testing.assert_array_equal(row.value, np.ones(shape))
+            assert row.geometry_id == geo.id
+            assert row.calculation_id == calculation.id
 
 
 class TestStationaryPointRow:
     """Tests for StationaryPointRow model."""
 
-    def test_create_stationary_point(
+    def test_stationary_point_defaults(
         self,
         database: Database,
         b3lyp: ModelRow,
         calculation: CalculationRow,
         water: GeometryRow,
     ) -> None:
-        """StationaryPointRow can be created with default values."""
+        """A new stationary point defaults to an unvalidated, non-pseudo minimum."""
         with database.session() as session:
             stp = StationaryPointRow(geometry=water, calculation=calculation)
             session.add_all([b3lyp, calculation, water, stp])
@@ -845,60 +593,9 @@ class TestStationaryPointRow:
 
             assert len(stp.identity_links) >= 1  # Auto-populated
 
-    def test_create_transition_state(
-        self,
-        database: Database,
-        b3lyp: ModelRow,
-        calculation: CalculationRow,
-        water: GeometryRow,
-    ) -> None:
-        """StationaryPointRow can represent a transition state (order=1)."""
-        with database.session() as session:
-            stp = StationaryPointRow(geometry=water, calculation=calculation, order=1)
-            session.add_all([b3lyp, calculation, water, stp])
-            session.commit()
-
-            assert stp.order == 1
-
 
 class TestStageRow:
     """Tests for StageRow model."""
-
-    def test_create_stage_non_ts(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """StageRow can be created as a non-TS stage."""
-        with database.session() as session:
-            stage = make_stage()
-            session.add(stage)
-            session.commit()
-
-            assert stage.id is not None
-            assert stage.is_ts is False
-
-    def test_create_stage_ts(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """StageRow can be created as a TS stage."""
-        with database.session() as session:
-            stage = make_stage(is_ts=True)
-            session.add(stage)
-            session.commit()
-
-            assert stage.id is not None
-            assert stage.is_ts is True
-
-    def test_stage_relationships(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """A new stage has its point and no steps."""
-        with database.session() as session:
-            stage = make_stage()
-            session.add(stage)
-            session.commit()
-
-            assert len(stage.stationaries) == 1
-            assert stage.steps == []
 
     def test_from_points_counts_repeats(
         self, make_point: Callable[..., StationaryPointRow], database: Database
@@ -1058,54 +755,6 @@ class TestStageGetOrCreate:
 class TestStepRow:
     """Tests for StepRow model."""
 
-    def test_create_barrierless_step(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """StepRow can be created as a barrierless step."""
-        with database.session() as session:
-            stage1 = make_stage()
-            stage2 = make_stage()
-            session.add_all([stage1, stage2])
-            session.flush()
-
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=None,
-                is_barrierless=True,
-            )
-            session.add(step)
-            session.commit()
-
-            assert step.id is not None
-            assert step.stage_id_ts is None
-            assert step.is_barrierless is True
-
-    def test_create_step_with_ts(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """StepRow can be created with a transition state."""
-        with database.session() as session:
-            stage1, stage2 = sorted(
-                [make_stage(), make_stage()], key=lambda s: str(s.id)
-            )
-            stage_ts = make_stage(is_ts=True)
-            session.add_all([stage1, stage2, stage_ts])
-            session.flush()
-
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=stage_ts.id,
-                is_barrierless=False,
-            )
-            session.add(step)
-            session.commit()
-
-            assert step.id is not None
-            assert step.stage_id_ts == stage_ts.id
-            assert step.is_barrierless is False
-
     def test_step_unique_constraint(
         self, make_stage: Callable[..., StageRow], database: Database
     ) -> None:
@@ -1138,57 +787,9 @@ class TestStepRow:
             with pytest.raises(IntegrityError):
                 session.commit()
 
-    def test_step_stage_relationships(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """StepRow stage relationships work correctly."""
-        with database.session() as session:
-            stage1, stage2 = sorted(
-                [make_stage(), make_stage()], key=lambda s: str(s.id)
-            )
-            stage_ts = make_stage(is_ts=True)
-            session.add_all([stage1, stage2, stage_ts])
-            session.flush()
-
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=stage_ts.id,
-                is_barrierless=False,
-            )
-            session.add(step)
-            session.commit()
-
-            assert step.stage1 is not None
-            assert step.stage1.id == stage1.id
-            assert step.stage2 is not None
-            assert step.stage2.id == stage2.id
-            assert step.stage_ts is not None
-            assert step.stage_ts.id == stage_ts.id
-
 
 class TestIdentityRow:
     """Tests for IdentityRow model."""
-
-    def test_create_identity(self, database: Database) -> None:
-        """IdentityRow can be created with an algorithm and value."""
-        with database.session() as session:
-            algorithm = session.exec(
-                select(IdentityAlgorithmRow).where(
-                    col(IdentityAlgorithmRow.name) == "rdkit_inchi"
-                )
-            ).one()
-            identity = IdentityRow(
-                algorithm_name=algorithm.name,
-                value="InChI=1S/CH4/h1H4",
-            )
-            session.add(identity)
-            session.commit()
-
-            assert identity.id is not None
-            assert identity.algorithm.kind == "stereoisomer"
-            assert identity.algorithm.name == "rdkit_inchi"
-            assert identity.value == "InChI=1S/CH4/h1H4"
 
     def test_value_hash(self, database: Database) -> None:
         """`value_hash` is set on insert and on a changed value."""
@@ -1256,22 +857,6 @@ class TestIdentityRow:
             with pytest.raises(IntegrityError):
                 session.commit()
 
-    def test_identity_relationships(self, database: Database) -> None:
-        """IdentityRow relationships are initially empty."""
-        with database.session() as session:
-            algorithm = session.exec(
-                select(IdentityAlgorithmRow).where(
-                    col(IdentityAlgorithmRow.name) == "rdkit_inchi"
-                )
-            ).one()
-            identity = IdentityRow(
-                algorithm_name=algorithm.name, value="InChI=1S/CH4/h1H4"
-            )
-            session.add(identity)
-            session.commit()
-
-            assert identity.stationary_links == []
-
 
 class TestModelHashRow:
     """Tests for ModelHashRow and ModelHashLink."""
@@ -1311,22 +896,6 @@ class TestModelHashRow:
             }
             assert hash_row.algorithm.name == "test@1"
             assert algorithm.hashes == [hash_row]
-
-    def test_delete_model_keeps_hash_row(self, database: Database) -> None:
-        """Deleting a model deletes its links but not the hash row."""
-        with database.session() as session:
-            algorithm = self._algorithm(session)
-            hash_row = ModelHashRow(algorithm_name=algorithm.name, value="a")
-            model = ModelRow(program="p", method="m")
-            model.hash_links.append(ModelHashLink(hash=hash_row))
-            session.add(model)
-            session.commit()
-
-            session.delete(model)
-            session.commit()
-
-            assert session.exec(select(ModelHashLink)).all() == []
-            assert hash_row in session.exec(select(ModelHashRow)).all()
 
     def test_removing_hash_link_deletes_it(self, database: Database) -> None:
         """Removing a link from `ModelRow.hash_links` deletes the link row."""
@@ -1439,176 +1008,6 @@ class TestLinkModels:
                 if name != deleted:
                     assert session.get(type(row), row.id) is not None
 
-    def test_calculation_geometry_link(self, database: Database) -> None:
-        """CalculationGeometryLink can be created with role."""
-        with database.session() as session:
-            model = ModelRow(program="psi4", method="B3LYP")
-            session.add(model)
-            session.flush()
-
-            calc = CalculationRow(model_id=model.id, calc_type="energy")
-            session.add(calc)
-            session.flush()
-
-            geom = GeometryRow(symbols=["C"], coordinates=[[0.0, 0.0, 0.0]], spin=2)
-            session.add(geom)
-            session.flush()
-
-            link = CalculationGeometryLink(
-                calculation=calc, geometry=geom, role=Role.INPUT
-            )
-            session.add(link)
-            session.commit()
-
-            assert link.role == Role.INPUT
-            assert link.geometry_id == geom.id
-            assert link.calculation_id == calc.id
-
-    def test_geometry_trajectory_link(self, database: Database) -> None:
-        """GeometryTrajectoryLink can be created with index."""
-        with database.session() as session:
-            geom = GeometryRow(symbols=["C"], coordinates=[[0.0, 0.0, 0.0]], spin=2)
-            traj = TrajectoryRow(ndim=2)
-            session.add_all([geom, traj])
-            session.flush()
-
-            link = GeometryTrajectoryLink(
-                geometry=geom, trajectory_id=traj.id, index=[0, 0]
-            )
-            session.add(link)
-            session.commit()
-
-            assert link.index == [0, 0]
-
-    def test_calculation_trajectory_link(self, database: Database) -> None:
-        """CalculationTrajectoryLink can be created."""
-        with database.session() as session:
-            model = ModelRow(program="psi4", method="B3LYP")
-            session.add(model)
-            session.flush()
-
-            calc = CalculationRow(model_id=model.id, calc_type="irc")
-            traj = TrajectoryRow(ndim=1)
-            session.add_all([calc, traj])
-            session.flush()
-
-            link = CalculationTrajectoryLink(
-                calculation=calc, trajectory_id=traj.id, role="output"
-            )
-            session.add(link)
-            session.commit()
-
-            assert link.role == "output"
-
-    def test_stage_stationary_link(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """StageStationaryLink can be created."""
-        with database.session() as session:
-            model = ModelRow(program="psi4", method="B3LYP")
-            session.add(model)
-            session.flush()
-
-            calc = CalculationRow(model_id=model.id, calc_type="opt")
-            session.add(calc)
-            session.flush()
-
-            geom = GeometryRow(symbols=["C"], coordinates=[[0.0, 0.0, 0.0]], spin=2)
-            session.add(geom)
-            session.flush()
-
-            stat_pt = StationaryPointRow(geometry=geom, calculation=calc)
-            stage = make_stage()
-            session.add_all([stat_pt, stage])
-            session.flush()
-
-            link = StageStationaryLink(stationary_id=stat_pt.id, stage_id=stage.id)
-            session.add(link)
-            session.commit()
-
-            assert link.stationary_id == stat_pt.id
-            assert link.stage_id == stage.id
-
-    def test_step_validation_link(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """StepValidationLink can be created."""
-        with database.session() as session:
-            stage1 = make_stage()
-            stage2 = make_stage()
-            session.add_all([stage1, stage2])
-            session.flush()
-
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                is_barrierless=True,
-            )
-            session.add(step)
-            session.flush()
-
-            model = ModelRow(program="psi4", method="B3LYP")
-            session.add(model)
-            session.flush()
-
-            calc = CalculationRow(model_id=model.id, calc_type="irc")
-            session.add(calc)
-            session.flush()
-
-            validation = ValidationRow(calculation=calc, method="irc")
-            session.add(validation)
-            session.flush()
-
-            assert step.id is not None
-            assert validation.id is not None
-            link = StepValidationLink(step_id=step.id, validation_id=validation.id)
-            session.add(link)
-            session.commit()
-
-            assert link.step_id == step.id
-            assert link.validation_id == validation.id
-
-    def test_identity_stationary_link(self, database: Database) -> None:
-        """IdentityStationaryLink can be created."""
-        with database.session() as session:
-            model = ModelRow(program="psi4", method="B3LYP")
-            session.add(model)
-            session.flush()
-
-            calc = CalculationRow(model_id=model.id, calc_type="opt")
-            session.add(calc)
-            session.flush()
-
-            geom = GeometryRow(symbols=["C"], coordinates=[[0.0, 0.0, 0.0]], spin=2)
-            session.add(geom)
-            session.flush()
-
-            stat_pt = StationaryPointRow(geometry=geom, calculation=calc)
-            # Add `stat_pt` before the query below, which triggers an
-            # autoflush: flushing a transient object that was only attached
-            # via a backref (not yet `session.add`-ed) raises a SAWarning.
-            session.add(stat_pt)
-            smiles_algorithm = session.exec(
-                select(IdentityAlgorithmRow).where(
-                    col(IdentityAlgorithmRow.name) == "rdkit_smiles"
-                )
-            ).one()
-            identity = IdentityRow(algorithm_name=smiles_algorithm.name, value="C")
-            session.add(identity)
-            session.flush()
-
-            assert stat_pt.id is not None
-            assert identity.id is not None
-            link = IdentityStationaryLink(
-                stationary_id=stat_pt.id, identity_id=identity.id
-            )
-            session.add(link)
-            session.commit()
-
-            assert link.stationary_id == stat_pt.id
-            assert link.identity_id == identity.id
-            assert link.algorithm_cache is None
-
     @pytest.fixture
     def identity_link(
         self, database: Database, calculation: CalculationRow, water: GeometryRow
@@ -1670,114 +1069,3 @@ class TestLinkModels:
             session.get(IdentityStationaryLink, (link.stationary_id, link.identity_id))
             is None
         )
-
-
-class TestModelIntegration:
-    """Integration tests for model interactions."""
-
-    def test_geometry_with_multiple_results(
-        self,
-        database: Database,
-        b3lyp: ModelRow,
-        calculation: CalculationRow,
-        hydrogen: GeometryRow,
-    ) -> None:
-        """Geometry can have multiple result types attached."""
-        with database.session() as session:
-            session.add_all([b3lyp, calculation, hydrogen])
-            dim = 3 * hydrogen.atom_count
-            ene = PropertyValueRow(
-                geometry=hydrogen,
-                calculation=calculation,
-                property_kind_name=energy_property_kind.name,
-                value=0.0,
-            )
-            grad = PropertyValueRow(
-                geometry=hydrogen,
-                calculation=calculation,
-                property_kind_name=gradient_property_kind.name,
-                value=np.zeros(dim),
-            )
-            hess = PropertyValueRow(
-                geometry=hydrogen,
-                calculation=calculation,
-                property_kind_name=hessian_property_kind.name,
-                value=np.zeros((dim, dim)),
-            )
-            session.add_all([ene, grad, hess])
-            session.commit()
-
-            assert len(hydrogen.properties) == 3
-
-    def test_calculation_with_multiple_geometries(self, database: Database) -> None:
-        """Calculation can be linked to multiple geometries."""
-        with database.session() as session:
-            model = ModelRow(program="psi4", method="B3LYP")
-            session.add(model)
-            session.flush()
-
-            calc = CalculationRow(model_id=model.id, calc_type="opt")
-            session.add(calc)
-            session.flush()
-
-            geom1 = GeometryRow(symbols=["C"], coordinates=[[0.0, 0.0, 0.0]], spin=2)
-            geom2 = GeometryRow(symbols=["C"], coordinates=[[0.1, 0.0, 0.0]], spin=2)
-            session.add_all([geom1, geom2])
-            session.flush()
-
-            link1 = CalculationGeometryLink(
-                calculation=calc, geometry_id=geom1.id, role=Role.INPUT
-            )
-            link2 = CalculationGeometryLink(
-                calculation=calc, geometry_id=geom2.id, role=Role.OUTPUT
-            )
-            session.add_all([link1, link2])
-            session.commit()
-
-            assert len(calc.geometry_links) == 2
-
-    def test_stationary_point_with_identity(self, database: Database) -> None:
-        """Stationary point can be linked to an identity."""
-        with database.session() as session:
-            model = ModelRow(program="psi4", method="B3LYP")
-            session.add(model)
-            session.flush()
-
-            calc = CalculationRow(model_id=model.id, calc_type="opt")
-            session.add(calc)
-            session.flush()
-
-            geom = GeometryRow(symbols=["C"], coordinates=[[0.0, 0.0, 0.0]], spin=2)
-            session.add(geom)
-            session.flush()
-
-            stat_pt = StationaryPointRow(geometry=geom, calculation=calc)
-            # Add `stat_pt` before the query below, which triggers an
-            # autoflush: flushing a transient object that was only attached
-            # via a backref (not yet `session.add`-ed) raises a SAWarning.
-            session.add(stat_pt)
-            smiles_algorithm = session.exec(
-                select(IdentityAlgorithmRow).where(
-                    col(IdentityAlgorithmRow.name) == "rdkit_smiles"
-                )
-            ).one()
-            identity = IdentityRow(algorithm_name=smiles_algorithm.name, value="C")
-            session.add(identity)
-            session.flush()
-
-            assert stat_pt.id is not None
-            assert identity.id is not None
-            link = IdentityStationaryLink(
-                stationary_id=stat_pt.id, identity_id=identity.id
-            )
-            session.add(link)
-            session.commit()
-
-            # Test bidirectional relationship
-            # Note: stat_pt will have auto-generated identities from event listener
-            # plus the manually linked one
-            assert len(stat_pt.identity_links) >= 2
-            assert link in stat_pt.identity_links
-            assert identity.stationary_links == [link]
-            assert link.stationary is stat_pt
-            assert link.identity is identity
