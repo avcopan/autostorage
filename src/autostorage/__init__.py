@@ -1,6 +1,6 @@
 """Interface for database storage."""
 
-__version__ = "0.0.26"
+__version__ = "0.0.27"
 
 from . import domain, events, identity, model_hash, query, types
 from .database import Database
