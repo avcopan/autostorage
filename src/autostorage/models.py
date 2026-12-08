@@ -11,7 +11,7 @@ import numpy.typing as npt
 import pint
 import py3Dmol
 from autogeom import Geometry, angle, dihedral, distance, ureg
-from autogeom.types import CoordinatesField
+from autogeom.types import Coordinates
 from protomol import AnyGraph, from_json, relabel, reverse
 from sqlalchemy import inspect
 from sqlalchemy.ext.mutable import MutableDict
@@ -315,9 +315,7 @@ class GeometryRow(SQLModel, Geometry, table=True):
 
     id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True)
     symbols: list[str] = Field(sa_column=Column(JSON))
-    coordinates: CoordinatesField = Field(
-        sa_column=Column(CompressedArrayTypeDecorator())
-    )
+    coordinates: Coordinates = Field(sa_column=Column(CompressedArrayTypeDecorator()))
     charge: int = 0
     spin: int = 0
     hash: str | None = Field(default=None, unique=True, index=True, nullable=False)

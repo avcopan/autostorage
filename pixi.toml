@@ -22,6 +22,8 @@ ignore-pypi-mapping = false
 
 [package.build.config.pypi-conda-map]
 # Add name mappings for packages not on conda-forge
+# Conda packages have no extras, so `autogeom[rd]` becomes the core `autogeom`; RDKit
+# comes through protomol, which depends on it
 autogeom = "autogeom"  # from the avcopan/automech channel
 protomol = "protomol"  # from the avcopan/automech channel
 amchi = "amchi"  # from the avcopan/automech channel
