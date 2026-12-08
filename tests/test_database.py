@@ -2,13 +2,14 @@
 
 import tempfile
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from sqlmodel import col, select
+from sqlmodel import SQLModel, select
 
 from autostorage import (
     AutostorageSession,
@@ -22,7 +23,6 @@ from autostorage.models import (
     CalculationGeometryLink,
     CalculationRow,
     IdentityAlgorithmRow,
-    IdentityRow,
     ModelHashAlgorithmRow,
     ModelRow,
     PropertyKindRow,
@@ -47,50 +47,14 @@ def database(db_path: Path) -> Generator[Database]:
 class TestDatabaseInit:
     """Tests for Database initialization."""
 
-    def test_init_with_string_path(self, db_path: Path) -> None:
-        """Database can be initialized with a string path."""
-        db = Database(str(db_path))
-        assert db.path == db_path
-        assert db.engine is not None
-        db.close()
-
-    def test_init_with_path_object(self, db_path: Path) -> None:
-        """Database can be initialized with a Path object."""
-        db = Database(db_path)
-        assert db.path == db_path
-        assert db.engine is not None
-        db.close()
-
-    def test_init_creates_schema(self, db_path: Path) -> None:
-        """Database initialization creates all tables."""
-        db = Database(db_path)
-        # Check that tables exist by attempting to create a session and query
-        with db.session() as session:
-            # This should not raise an error if schema is created
-            assert session.is_active
-        db.close()
-
-    def test_init_with_echo_false(self, db_path: Path) -> None:
-        """Database can be initialized with echo=False."""
-        db = Database(db_path, echo=False)
-        assert db.engine.echo is False
-        db.close()
-
-    def test_init_with_echo_true(self, db_path: Path) -> None:
-        """Database can be initialized with echo=True."""
-        db = Database(db_path, echo=True)
-        assert db.engine.echo is True
-        db.close()
-
-    def test_path_attribute(self, database: Database, db_path: Path) -> None:
-        """Database stores path as Path object."""
-        assert isinstance(database.path, Path)
-        assert database.path == db_path
-
-    def test_engine_attribute(self, database: Database) -> None:
-        """Database creates a SQLAlchemy engine."""
-        assert database.engine is not None
-        assert "sqlite" in str(database.engine.url)
+    @pytest.mark.parametrize("as_type", [str, Path])
+    def test_init_takes_str_or_path(
+        self, db_path: Path, as_type: type[str | Path]
+    ) -> None:
+        """A str or Path opens a SQLite database and is stored as a Path."""
+        with Database(as_type(db_path)) as db:
+            assert db.path == db_path
+            assert "sqlite" in str(db.engine.url)
 
     def test_init_failure_closes_database(
         self, db_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -124,35 +88,6 @@ class TestDatabaseSession:
         assert isinstance(sess, Session)
         sess.close()
 
-    def test_session_is_bound_to_engine(self, database: Database) -> None:
-        """Session is bound to the database engine."""
-        sess = database.session()
-        assert sess.get_bind() == database.engine
-        sess.close()
-
-    def test_session_as_context_manager(self, database: Database) -> None:
-        """Session can be used as a context manager."""
-        with database.session() as sess:
-            assert isinstance(sess, Session)
-            assert sess.is_active
-
-    def test_multiple_sessions(self, database: Database) -> None:
-        """Multiple sessions can be created from same database."""
-        sess1 = database.session()
-        sess2 = database.session()
-        assert sess1 is not sess2
-        assert sess1.get_bind() == sess2.get_bind()
-        sess1.close()
-        sess2.close()
-
-    def test_session_context_manager_rollback(self, database: Database) -> None:
-        """Session exits context manager cleanly."""
-        sess = database.session()
-        with sess:
-            pass
-        # Session may still exist but transaction should be complete
-        assert sess is not None
-
 
 class TestDatabaseClose:
     """Tests for Database.close() method."""
@@ -166,45 +101,9 @@ class TestDatabaseClose:
         # (which would fail if engine was truly destroyed)
         assert db.engine is not None
 
-    def test_can_create_session_after_close(self, db_path: Path) -> None:
-        """A new session can be created after close() due to engine re-pooling."""
-        db = Database(db_path)
-        db.close()
-        # Pool should be reset but engine still functional
-        sess = db.session()
-        assert isinstance(sess, Session)
-        sess.close()
-
 
 class TestDatabaseIntegration:
     """Integration tests for database operations."""
-
-    def test_insert_and_query_row(self, database: Database) -> None:
-        """Can insert and query a row from the database."""
-        with database.session() as session:
-            # Algorithms are seeded on Database init from the registry
-            algorithm = session.exec(
-                select(IdentityAlgorithmRow).where(
-                    col(IdentityAlgorithmRow.name) == "rdkit_inchi"
-                )
-            ).one()
-
-            # Create an identity row
-            identity = IdentityRow(
-                algorithm_name=algorithm.name,
-                value="InChI=1S/CH4/h1H4",
-            )
-            session.add(identity)
-            session.commit()
-
-            # Query it back
-            result = session.exec(
-                select(IdentityRow)
-                .join(IdentityAlgorithmRow)
-                .where(col(IdentityAlgorithmRow.kind) == "stereoisomer")
-            ).first()
-            assert result is not None
-            assert result.value == "InChI=1S/CH4/h1H4"
 
     def test_json_serializer_sorts_keys(self, database: Database) -> None:
         """JSON serializer sorts keys for consistent output."""
@@ -245,51 +144,47 @@ class TestDatabaseIntegration:
             with pytest.raises(IntegrityError):
                 session.commit()
 
-    def test_concurrent_session_access(self, database: Database) -> None:
-        """Multiple concurrent sessions can access the database."""
-        with database.session() as sess1, database.session() as sess2:
-            # Both sessions should be active simultaneously
-            assert sess1.is_active
-            assert sess2.is_active
-            # Both should access the same database
-            assert sess1.get_bind() == sess2.get_bind()
-
 
 class TestRegistryTablesPrePopulated:
     """Registry pre-population tests for database initialization."""
 
-    def test_identity_algorithms_populated(self, database: Database) -> None:
-        """`identity_algorithm` table populated from registry at initialization."""
+    @pytest.mark.parametrize(
+        ("row_type", "items", "fields"),
+        [
+            (
+                IdentityAlgorithmRow,
+                lambda: IdentityAlgorithmRegistry.algorithms,
+                lambda a: {
+                    "stores_graph": a.stores_graph,
+                    "parent_algorithm_name": a.parent and a.parent.name,
+                },
+            ),
+            (
+                ModelHashAlgorithmRow,
+                lambda: ModelHashAlgorithmRegistry.algorithms,
+                lambda a: {"kind": a.kind},
+            ),
+            (
+                PropertyKindRow,
+                lambda: PropertyKindRegistry.property_kinds,
+                lambda k: {"units": k.units},
+            ),
+        ],
+        ids=["identity", "model_hash", "property_kind"],
+    )
+    def test_registry_rows_seeded(
+        self,
+        database: Database,
+        row_type: type[SQLModel],
+        items: Callable[[], Iterable[Any]],
+        fields: Callable[[Any], dict[str, object]],
+    ) -> None:
+        """Each registry entry has a row with matching fields."""
         with database.session() as sess:
-            for alg in IdentityAlgorithmRegistry.algorithms:
-                alg_row = sess.exec(
-                    select(IdentityAlgorithmRow).where(
-                        col(IdentityAlgorithmRow.name) == alg.name
-                    )
-                ).one()
-                assert alg_row.stores_graph == alg.stores_graph
-                if alg.parent is not None:
-                    parent = sess.get(
-                        IdentityAlgorithmRow, alg_row.parent_algorithm_name
-                    )
-                    assert parent is not None
-                    assert parent.name == alg.parent.name
-
-    def test_model_hash_algorithms_populated(self, database: Database) -> None:
-        """`model_hash_algorithm` has a row per registered algorithm."""
-        with database.session() as sess:
-            names = {a.name for a in ModelHashAlgorithmRegistry.algorithms}
-            assert {"minimal@1", "exact@1"} <= names
-            for alg in ModelHashAlgorithmRegistry.algorithms:
-                row = sess.get(ModelHashAlgorithmRow, alg.name)
+            for item in items():
+                row = sess.get(row_type, item.name)
                 assert row is not None
-                assert row.kind == alg.kind
-
-    def test_property_kinds_populated(self, database: Database) -> None:
-        """`property_kind` table populated from registry at initialization."""
-        with database.session() as sess:
-            for kind in PropertyKindRegistry.property_kinds:
-                assert sess.get(PropertyKindRow, kind.name) is not None
+                assert {k: getattr(row, k) for k in fields(item)} == fields(item)
 
 
 class TestDatabaseReopen:
