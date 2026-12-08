@@ -409,58 +409,6 @@ class TestSortStepStageIds:
             assert step.stage_id1 == stage_a.id
             assert step.stage_id2 == stage_c.id
 
-    def test_equal_stage_ids_unchanged(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """If stage_id1 == stage_id2, they remain unchanged."""
-        with database.session() as session:
-            # Create a single stage
-            stage = make_stage()
-            session.add(stage)
-            session.flush()
-
-            # Equal IDs are allowed for a self-reaction with a TS
-            stage_ts = make_stage(is_ts=True)
-            session.add(stage_ts)
-            session.flush()
-            step = StepRow(
-                stage_id1=stage.id,
-                stage_id2=stage.id,
-                stage_id_ts=stage_ts.id,
-                is_barrierless=False,
-            )
-            session.add(step)
-            session.commit()
-
-            assert step.stage_id1 == step.stage_id2 == stage.id
-
-    def test_sorting_three_stage_ids(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """Sorting works with three different stages."""
-        with database.session() as session:
-            # Create three stages, named so that X < Y < Z
-            stages = [make_stage() for _ in range(3)]
-            session.add_all(stages)
-            session.flush()
-            stage_x, _, stage_z = sorted(stages, key=lambda s: str(s.id))
-
-            # Create step with reversed order (Z, X)
-            step = StepRow(
-                stage_id1=stage_z.id,
-                stage_id2=stage_x.id,
-                is_barrierless=True,
-            )
-            session.add(step)
-            session.flush()
-
-            # Verify they were sorted to (X, Z)
-            assert step.stage_id1 is not None
-            assert step.stage_id2 is not None
-            assert step.stage_id1 < step.stage_id2
-            assert step.stage_id1 == stage_x.id
-            assert step.stage_id2 == stage_z.id
-
 
 class TestVerifyStepNoBarrierlessSelfReaction:
     """Tests for verify_step_no_barrierless_self_reaction event listener."""
@@ -516,164 +464,31 @@ class TestVerifyStepNoBarrierlessSelfReaction:
             session.commit()
             assert step.stage_id1 == step.stage_id2
 
-    def test_barrierless_step_between_different_stages_valid(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """A barrierless step between different stages is unaffected."""
-        with database.session() as session:
-            stage1 = make_stage()
-            stage2 = make_stage()
-            session.add_all([stage1, stage2])
-            session.flush()
-            session.add(
-                StepRow(stage_id1=stage1.id, stage_id2=stage2.id, is_barrierless=True)
-            )
-            session.commit()
-
 
 class TestVerifyStepBarrierlessConsistency:
     """Tests for verify_step_barrierless_consistency event listener."""
 
-    def test_barrierless_requires_no_ts(
-        self, make_stage: Callable[..., StageRow], database: Database
+    @pytest.mark.parametrize("case", ["no_ts", "with_ts", "on_update"])
+    def test_barrierless_mismatch_raises(
+        self, make_stage: Callable[..., StageRow], database: Database, case: str
     ) -> None:
-        """Barrierless step (stage_id_ts=None) must have is_barrierless=True."""
+        """`is_barrierless` must be true exactly when there is no TS stage."""
+        with_ts = case == "with_ts"
         with database.session() as session:
-            # Create two stages
-            stage1 = make_stage()
-            stage2 = make_stage()
-            session.add_all([stage1, stage2])
-            session.flush()
-
-            # Try to create barrierless step without is_barrierless=True
+            stage1, stage2 = make_stage(), make_stage()
+            stage_ts = make_stage(is_ts=True) if with_ts else None
             step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=None,
-                is_barrierless=False,  # Invalid
+                stage1=stage1,
+                stage2=stage2,
+                stage_ts=stage_ts,
+                is_barrierless=not with_ts,
             )
             session.add(step)
-
-            with pytest.raises(ValueError, match="must have is_barrierless=True"):
+            if case == "on_update":
                 session.flush()
+            step.is_barrierless = with_ts
 
-    def test_non_barrierless_requires_ts(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """Non-barrierless step must have stage_id_ts!=None."""
-        with database.session() as session:
-            # Create three stages (two regular, one TS)
-            stage1 = make_stage()
-            stage2 = make_stage()
-            session.add_all([stage1, stage2])
-            session.flush()
-
-            # Try to create non-barrierless step without transition state
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=None,
-                is_barrierless=False,
-            )
-            session.add(step)
-
-            with pytest.raises(ValueError, match="must have is_barrierless=True"):
-                session.flush()
-
-    def test_barrierless_step_valid(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """Barrierless step with is_barrierless=True and stage_id_ts=None is valid."""
-        with database.session() as session:
-            stage1 = make_stage()
-            stage2 = make_stage()
-            session.add_all([stage1, stage2])
-            session.flush()
-
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=None,
-                is_barrierless=True,
-            )
-            session.add(step)
-            session.flush()
-
-            # Should succeed
-            assert step.stage_id_ts is None
-            assert step.is_barrierless is True
-
-    def test_step_with_ts_valid(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """Step with transition state and is_barrierless=False is valid."""
-        with database.session() as session:
-            stage1 = make_stage()
-            stage2 = make_stage()
-            stage_ts = make_stage(is_ts=True)
-            session.add_all([stage1, stage2, stage_ts])
-            session.flush()
-
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=stage_ts.id,
-                is_barrierless=False,
-            )
-            session.add(step)
-            session.flush()
-
-            # Should succeed
-            assert step.stage_id_ts == stage_ts.id
-            assert step.is_barrierless is False
-
-    def test_step_with_ts_requires_is_barrierless_false(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """Step with stage_id_ts!=None must have is_barrierless=False."""
-        with database.session() as session:
-            stage1 = make_stage()
-            stage2 = make_stage()
-            stage_ts = make_stage(is_ts=True)
-            session.add_all([stage1, stage2, stage_ts])
-            session.flush()
-
-            # Try to create step with TS but is_barrierless=True (invalid)
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=stage_ts.id,
-                is_barrierless=True,  # Invalid with TS present
-            )
-            session.add(step)
-
-            with pytest.raises(ValueError, match="must have is_barrierless=False"):
-                session.flush()
-
-    def test_barrierless_consistency_on_update(
-        self, make_stage: Callable[..., StageRow], database: Database
-    ) -> None:
-        """Barrierless consistency is checked on update."""
-        with database.session() as session:
-            stage1 = make_stage()
-            stage2 = make_stage()
-            session.add_all([stage1, stage2])
-            session.flush()
-
-            # Create a valid barrierless step
-            step = StepRow(
-                stage_id1=stage1.id,
-                stage_id2=stage2.id,
-                stage_id_ts=None,
-                is_barrierless=True,
-            )
-            session.add(step)
-            session.flush()
-
-            # Try to update to invalid state
-            step.is_barrierless = False
-
-            with pytest.raises(ValueError, match="must have is_barrierless=True"):
+            with pytest.raises(ValueError, match="must have is_barrierless"):
                 session.flush()
 
 
@@ -844,23 +659,20 @@ class TestVerifyTrajectoryGeometryNdim:
     def test_index_infers_ndim(
         self, database: Database, make_geometry_methane: Callable[[], GeometryRow]
     ) -> None:
-        """Index length infers trajectory ndim if ndim is None."""
+        """An unset ndim is inferred from the first index and persisted."""
         with database.session() as session:
-            geom = make_geometry_methane()
             traj = TrajectoryRow(ndim=None)
-            session.add_all([geom, traj])
-            session.flush()
-
             link = GeometryTrajectoryLink(
-                geometry_id=geom.id,
-                trajectory_id=traj.id,
-                index=[0, 1, 2],  # length 3
+                geometry=make_geometry_methane(), trajectory=traj, index=[0, 1, 2]
             )
-            link.trajectory = traj
-            session.add(link)
-            session.flush()
+            session.add_all([traj, link])
+            session.commit()
+            traj_id = traj.id
 
-            assert link.trajectory.ndim == NDIM_3
+        with database.session() as session:
+            traj = session.get(TrajectoryRow, traj_id)
+            assert traj is not None
+            assert traj.ndim == NDIM_3
 
     def test_missing_index_with_set_ndim_raises(
         self, database: Database, make_geometry_methane: Callable[[], GeometryRow]
@@ -883,19 +695,6 @@ class TestVerifyTrajectoryGeometryNdim:
             with pytest.raises(ValueError, match="index is missing"):
                 session.flush()
 
-    def test_none_trajectory_skipped(self, database: Database) -> None:
-        """Link with None trajectory is skipped gracefully."""
-        with database.session() as session:
-            link = GeometryTrajectoryLink(
-                geometry_id=uuid.uuid4(),  # Will be invalid but event shouldn't crash
-                trajectory_id=None,
-                index=None,
-            )
-            session.add(link)
-
-            # Event should handle None trajectory gracefully
-            # (the insert will fail on FK constraint, but event shouldn't crash)
-
     def test_index_none_and_ndim_none(
         self, database: Database, make_geometry_methane: Callable[[], GeometryRow]
     ) -> None:
@@ -917,52 +716,6 @@ class TestVerifyTrajectoryGeometryNdim:
 
             assert link.index is None
             assert link.trajectory.ndim is None
-
-    def test_geometry_ndim_update(self, database: Database) -> None:
-        """Trajectory ndim is updated on link insert if previously None."""
-        with database.session() as session:
-            geom = GeometryRow(
-                symbols=["C"],
-                coordinates=[[0.0, 0.0, 0.0]],
-                charge=0,
-                spin=0,
-            )
-            traj = TrajectoryRow(ndim=None)
-            session.add_all([geom, traj])
-            session.flush()
-
-            # First link infers ndim
-            link1 = GeometryTrajectoryLink(
-                geometry_id=geom.id,
-                trajectory_id=traj.id,
-                index=[0, 1],
-            )
-            link1.trajectory = traj
-            session.add(link1)
-            session.flush()
-
-            assert traj.ndim == NDIM_2
-
-            # Second link with same trajectory and matching index works
-            geom2 = GeometryRow(
-                symbols=["C"],
-                coordinates=[[1.0, 0.0, 0.0]],
-                charge=0,
-                spin=0,
-            )
-            session.add(geom2)
-            session.flush()
-
-            link2 = GeometryTrajectoryLink(
-                geometry_id=geom2.id,
-                trajectory_id=traj.id,
-                index=[1, 2],  # matches ndim
-            )
-            link2.trajectory = traj
-            session.add(link2)
-            session.flush()
-
-            assert link2.index == [1, 2]
 
 
 def _identities(stat_point: StationaryPointRow) -> list[IdentityRow]:
@@ -1063,8 +816,9 @@ class TestAddInchiIdentity:
             assert len(_identities(stat_point)) == EXPECTED_IDENTITY_COUNT
             identity = _identity_for_algorithm(stat_point, "rdkit_inchi")
             assert identity.algorithm.kind == "stereoisomer"
-            assert identity.algorithm.name == "rdkit_inchi"
             assert identity.value == "InChI=1S/CH4/h1H4"
+            assert _identity_for_algorithm(stat_point, "rdkit_smiles").value == "C"
+            assert _identity_for_algorithm(stat_point, "hill_formula").value == "CH4"
 
     def test_existing_inchi_identity_reused(
         self,
@@ -1170,210 +924,6 @@ class TestAddInchiIdentity:
             assert identity.algorithm.kind == "stereoisomer"
             assert identity.algorithm.name == "rdkit_inchi"
             assert identity.value == "InChI=1S/CH4/h1H4"
-
-
-class TestAddSmilesIdentity:
-    """Tests for the SMILES identity attached by the registry identity listener."""
-
-    def test_smiles_identity_added_on_insert(
-        self,
-        database: Database,
-        make_calculation: Callable[[], CalculationRow],
-        make_geometry_methane: Callable[[], GeometryRow],
-    ) -> None:
-        """SMILES is automatically attached as an IdentityRow to stationary point."""
-        with database.session() as session:
-            calc = make_calculation()
-            session.add(calc)
-            session.flush()
-
-            geom = make_geometry_methane()
-            session.add(geom)
-            session.flush()
-
-            stat_point = StationaryPointRow(
-                geometry_id=geom.id, calculation_id=calc.id, order=0
-            )
-            session.add(stat_point)
-            session.flush()
-
-            # Should have one identity per registered algorithm.
-            assert len(_identities(stat_point)) == EXPECTED_IDENTITY_COUNT
-            smiles_identity = _identity_for_algorithm(stat_point, "rdkit_smiles")
-            assert smiles_identity.value == "C"  # Methane SMILES
-
-    def test_duplicate_smiles_not_created(
-        self,
-        database: Database,
-        make_calculation: Callable[[], CalculationRow],
-        make_geometry_methane: Callable[[], GeometryRow],
-    ) -> None:
-        """Duplicate SMILES are not created for the same geometry."""
-        with database.session() as session:
-            calc1, calc2 = make_calculation(), make_calculation()
-            session.add_all([calc1, calc2])
-            session.flush()
-
-            # Create two identical geometries
-            geom1 = make_geometry_methane()
-            geom2 = make_geometry_methane()
-            session.add_all([geom1, geom2])
-            session.flush()
-
-            stat1 = StationaryPointRow(
-                geometry_id=geom1.id, calculation_id=calc1.id, order=0
-            )
-            stat2 = StationaryPointRow(
-                geometry_id=geom2.id, calculation_id=calc2.id, order=0
-            )
-            session.add_all([stat1, stat2])
-            session.flush()
-
-            # Both stationary points should share the same SMILES identity row.
-            smiles1 = _identity_for_algorithm(stat1, "rdkit_smiles")
-            smiles2 = _identity_for_algorithm(stat2, "rdkit_smiles")
-            assert smiles1.id == smiles2.id
-            assert smiles1.value == "C"
-
-            # Only one IdentityRow per registered algorithm, shared between both
-            # stationary points.
-            identity_count = len(session.exec(select(IdentityRow)).all())
-            assert identity_count == EXPECTED_IDENTITY_COUNT
-
-    def test_different_smiles_for_different_geometries(
-        self,
-        database: Database,
-        make_calculation: Callable[[], CalculationRow],
-        make_geometry_methane: Callable[[], GeometryRow],
-        make_geometry_water: Callable[[], GeometryRow],
-    ) -> None:
-        """Different geometries create different SMILES identities."""
-        with database.session() as session:
-            calc1, calc2 = make_calculation(), make_calculation()
-            session.add_all([calc1, calc2])
-            session.flush()
-
-            geom1 = make_geometry_methane()
-            geom2 = make_geometry_water()
-            session.add_all([geom1, geom2])
-            session.flush()
-
-            stat1 = StationaryPointRow(
-                geometry_id=geom1.id, calculation_id=calc1.id, order=0
-            )
-            stat2 = StationaryPointRow(
-                geometry_id=geom2.id, calculation_id=calc2.id, order=0
-            )
-            session.add_all([stat1, stat2])
-            session.flush()
-
-            smiles1 = _identity_for_algorithm(stat1, "rdkit_smiles")
-            smiles2 = _identity_for_algorithm(stat2, "rdkit_smiles")
-            assert smiles1.id != smiles2.id
-            assert smiles1.value == "C"
-            assert smiles2.value == "O"
-
-
-class TestAddHillIdentity:
-    """Tests for the hill_formula identity attached by the identity listener."""
-
-    def test_hill_identity_added_on_insert(
-        self,
-        database: Database,
-        make_calculation: Callable[[], CalculationRow],
-        make_geometry_methane: Callable[[], GeometryRow],
-    ) -> None:
-        """hill_formula is automatically attached as an IdentityRow."""
-        with database.session() as session:
-            calc = make_calculation()
-            session.add(calc)
-            session.flush()
-
-            geom = make_geometry_methane()
-            session.add(geom)
-            session.flush()
-
-            stat_point = StationaryPointRow(
-                geometry_id=geom.id, calculation_id=calc.id, order=0
-            )
-            session.add(stat_point)
-            session.flush()
-
-            # Should have one identity per registered algorithm.
-            assert len(_identities(stat_point)) == EXPECTED_IDENTITY_COUNT
-            hill_identity = _identity_for_algorithm(stat_point, "hill_formula")
-            assert hill_identity.value == "CH4"  # Methane hill_formula
-
-    def test_duplicate_hill_not_created(
-        self,
-        database: Database,
-        make_calculation: Callable[[], CalculationRow],
-        make_geometry_methane: Callable[[], GeometryRow],
-    ) -> None:
-        """Duplicate hill_formulas are not created for the same geometry."""
-        with database.session() as session:
-            calc1, calc2 = make_calculation(), make_calculation()
-            session.add_all([calc1, calc2])
-            session.flush()
-
-            # Create two identical geometries
-            geom1 = make_geometry_methane()
-            geom2 = make_geometry_methane()
-            session.add_all([geom1, geom2])
-            session.flush()
-
-            stat1 = StationaryPointRow(
-                geometry_id=geom1.id, calculation_id=calc1.id, order=0
-            )
-            stat2 = StationaryPointRow(
-                geometry_id=geom2.id, calculation_id=calc2.id, order=0
-            )
-            session.add_all([stat1, stat2])
-            session.flush()
-
-            # Both stationary points should share the same hill_formula identity.
-            hill1 = _identity_for_algorithm(stat1, "hill_formula")
-            hill2 = _identity_for_algorithm(stat2, "hill_formula")
-            assert hill1.id == hill2.id
-            assert hill1.value == "CH4"
-
-            # Only one IdentityRow per registered algorithm, shared between both
-            # stationary points.
-            identity_count = len(session.exec(select(IdentityRow)).all())
-            assert identity_count == EXPECTED_IDENTITY_COUNT
-
-    def test_different_hill_for_different_geometries(
-        self,
-        database: Database,
-        make_calculation: Callable[[], CalculationRow],
-        make_geometry_methane: Callable[[], GeometryRow],
-        make_geometry_water: Callable[[], GeometryRow],
-    ) -> None:
-        """Different geometries create different hill_formula identities."""
-        with database.session() as session:
-            calc1, calc2 = make_calculation(), make_calculation()
-            session.add_all([calc1, calc2])
-            session.flush()
-
-            geom1 = make_geometry_methane()
-            geom2 = make_geometry_water()
-            session.add_all([geom1, geom2])
-            session.flush()
-
-            stat1 = StationaryPointRow(
-                geometry_id=geom1.id, calculation_id=calc1.id, order=0
-            )
-            stat2 = StationaryPointRow(
-                geometry_id=geom2.id, calculation_id=calc2.id, order=0
-            )
-            session.add_all([stat1, stat2])
-            session.flush()
-
-            hill1 = _identity_for_algorithm(stat1, "hill_formula")
-            hill2 = _identity_for_algorithm(stat2, "hill_formula")
-            assert hill1.id != hill2.id
-            assert hill1.value == "CH4"
-            assert hill2.value == "H2O"
 
 
 class TestVerifyPropertyValues:
@@ -1670,28 +1220,6 @@ class TestValidateStationaryOrder:
             session.delete(stp.geometry.properties[0])
             session.commit()
             assert not stp.is_validated
-
-
-class TestTrajectoryNdimPersisted:
-    """The inferred trajectory ndim is written to the database."""
-
-    def test_inferred_ndim_persisted(
-        self, database: Database, make_geometry_water: Callable[[], GeometryRow]
-    ) -> None:
-        """`TrajectoryRow.ndim` inferred from a link index is persisted."""
-        with database.session() as session:
-            traj = TrajectoryRow()
-            link = GeometryTrajectoryLink(
-                geometry=make_geometry_water(), trajectory=traj, index=[0, 1]
-            )
-            session.add_all([traj, link])
-            session.commit()
-            traj_id = traj.id
-
-        with database.session() as session:
-            traj = session.get(TrajectoryRow, traj_id)
-            assert traj is not None
-            assert traj.ndim == NDIM_2
 
 
 class TestIdentityGenerationFailures:

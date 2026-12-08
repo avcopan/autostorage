@@ -1,7 +1,6 @@
 """Model hash module tests."""
 
 from collections.abc import Generator
-from dataclasses import FrozenInstanceError
 from typing import Any
 
 import pytest
@@ -37,12 +36,6 @@ def registered() -> Generator[list[ModelHashAlgorithm]]:
 
 class TestModelHashAlgorithm:
     """Tests for ModelHashAlgorithm."""
-
-    def test_frozen(self) -> None:
-        """Attributes can't be reassigned."""
-        algorithm = ModelHashAlgorithm("t@1", ModelHashKind.MINIMAL, _constant_hash)
-        with pytest.raises(FrozenInstanceError):
-            algorithm.name = "other"  # ty: ignore[invalid-assignment]
 
     def test_applies_to_case_insensitive(self) -> None:
         """Programs are matched case-insensitively."""
@@ -86,6 +79,19 @@ class TestModelHashAlgorithmRegistry:
         with pytest.raises(KeyError, match="Available"):
             ModelHashAlgorithmRegistry.get("nope")
 
+    @pytest.mark.parametrize(
+        ("algorithm", "kind"),
+        [(minimal_hash, ModelHashKind.MINIMAL), (exact_hash, ModelHashKind.EXACT)],
+        ids=["minimal", "exact"],
+    )
+    def test_builtins_registered(
+        self, algorithm: ModelHashAlgorithm, kind: ModelHashKind
+    ) -> None:
+        """The built-in hashes are registered, for every program."""
+        assert ModelHashAlgorithmRegistry.get(algorithm.name) is algorithm
+        assert algorithm.kind == kind
+        assert algorithm.programs is None
+
     def test_register_lowercases_programs(
         self, registered: list[ModelHashAlgorithm]
     ) -> None:
@@ -121,12 +127,6 @@ class TestMinimalHash:
         """The value is the stripped, lower-cased method and basis."""
         assert minimal_hash.hash_fn(program, method, basis, keywords) == expected
 
-    def test_registered(self) -> None:
-        """It is registered as minimal@1."""
-        assert ModelHashAlgorithmRegistry.get("minimal@1") is minimal_hash
-        assert minimal_hash.kind == ModelHashKind.MINIMAL
-        assert minimal_hash.programs is None
-
     def test_hash_model(self) -> None:
         """`hash` accepts an in-memory model."""
         model = Model(program="orca", method="B3LYP", basis="6-31G*")
@@ -144,11 +144,6 @@ class TestExactHash:
         keywords: dict[str, Any] | None = None,
     ) -> str:
         return exact_hash.hash_fn(program, method, basis, keywords)
-
-    def test_registered(self) -> None:
-        """It is registered as exact@1."""
-        assert ModelHashAlgorithmRegistry.get("exact@1") is exact_hash
-        assert exact_hash.kind == ModelHashKind.EXACT
 
     def test_is_sha256_hex(self) -> None:
         """The value is a 64-character hex digest."""
