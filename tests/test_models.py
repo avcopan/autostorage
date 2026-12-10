@@ -794,7 +794,7 @@ class TestIdentityRow:
     def test_value_hash(self, database: Database) -> None:
         """`value_hash` is set on insert and on a changed value."""
         with database.session() as session:
-            identity = IdentityRow(algorithm_name="hill_formula", value="CH4")
+            identity = IdentityRow(algorithm_name="hill_formula@0", value="CH4")
             session.add(identity)
             session.flush()
             assert identity.value_hash == identity_value_hash("CH4")
@@ -807,7 +807,7 @@ class TestIdentityRow:
         """A long value is stored, and only its hash is indexed."""
         value = "x" * 10_000
         with database.session() as session:
-            session.add(IdentityRow(algorithm_name="hill_formula", value=value))
+            session.add(IdentityRow(algorithm_name="hill_formula@0", value=value))
             session.commit()
             stored = session.exec(
                 select(IdentityRow).where(
@@ -822,7 +822,7 @@ class TestIdentityRow:
     def test_algorithm_cache_round_trip(self, database: Database) -> None:
         """`algorithm_cache` is empty by default and stored as a dict."""
         with database.session() as session:
-            identity = IdentityRow(algorithm_name="hill_formula", value="CH4")
+            identity = IdentityRow(algorithm_name="hill_formula@0", value="CH4")
             session.add(identity)
             session.commit()
             assert identity.algorithm_cache is None
@@ -837,7 +837,7 @@ class TestIdentityRow:
         with database.session() as session:
             algorithm = session.exec(
                 select(IdentityAlgorithmRow).where(
-                    col(IdentityAlgorithmRow.name) == "rdkit_inchi"
+                    col(IdentityAlgorithmRow.name) == "rdkit_inchi@0"
                 )
             ).one()
             identity1 = IdentityRow(

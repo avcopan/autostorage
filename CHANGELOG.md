@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Changed
+- **Renamed:** every identity algorithm name carries a version: `rdkit_inchi` is `rdkit_inchi@0`, `rdkit_inchi_conn` is `rdkit_inchi_conn@0`, `rdkit_smiles` is `rdkit_smiles@0` and `hill_formula` is `hill_formula@0` (pm P112; the Python names `autostorage.rdkit_inchi`, … are unchanged). Databases built before keep the old names; current ones are rebuilt rather than migrated.
+- `rdkit_inchi@0` and `rdkit_inchi_conn@0` take the smallest InChI over the geometry's lowest-cost Lewis structures (`autogeom.inchi(geo, resonance=True)`), since a charged species' InChI can depend on the structure written: `[NH2+]=CN[O-]` and `NC=[NH+][O-]` now share `InChI=1S/CH3N2O/c2-1-3-4/h1H,(H2-,2,3,4)/q-1/p+1`. `pm_low_t@0` and `pm_conn@0` read the LS rules over those structures too (protomol's change).
 
 ## [0.0.28] - 2026-12-09
 ### Changed

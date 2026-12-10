@@ -53,7 +53,7 @@ def database(tmp_path: Path) -> Generator[Database]:
         yield db
 
 
-@pytest.mark.parametrize("algorithm", [rdkit_inchi, "rdkit_inchi"])
+@pytest.mark.parametrize("algorithm", [rdkit_inchi, "rdkit_inchi@0"])
 def test_stationary_point_by_identity(
     database: Database, algorithm: IdentityAlgorithm | str
 ) -> None:
@@ -71,7 +71,7 @@ def test_stationary_point_by_identity_row(database: Database) -> None:
     with database.session() as session:
         alg = session.exec(
             select(IdentityAlgorithmRow).where(
-                col(IdentityAlgorithmRow.name) == "rdkit_inchi"
+                col(IdentityAlgorithmRow.name) == "rdkit_inchi@0"
             )
         ).one()
         stmt = query.stationary_point_by_identity(alg, WATER_INCHI)

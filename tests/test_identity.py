@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 
 import amchi
+import autogeom
 import numpy as np
 import protomol
 import pytest
@@ -83,7 +84,7 @@ class TestIdentityAlgorithmRegistry:
 
     def test_get(self) -> None:
         """A registered algorithm is returned by name."""
-        assert IdentityAlgorithmRegistry.get("rdkit_inchi") is rdkit_inchi
+        assert IdentityAlgorithmRegistry.get("rdkit_inchi@0") is rdkit_inchi
 
     def test_get_unknown(self) -> None:
         """Looking up an unregistered name raises a KeyError listing the options."""
@@ -94,7 +95,7 @@ class TestIdentityAlgorithmRegistry:
         """Registering an existing name raises a ValueError."""
         with pytest.raises(ValueError, match="already registered"):
             IdentityAlgorithmRegistry.register(
-                name="rdkit_inchi",
+                name="rdkit_inchi@0",
                 kind=IdentityKind.STEREOISOMER,
                 identity_fn=rdkit_inchi.identity_fn,
             )
@@ -257,6 +258,13 @@ class TestBuiltinIdentityFunctions:
         assert rdkit_inchi_conn.identity_fn(trans_difluoroethene) == conn
         assert rdkit_inchi.identity_fn(cis_difluoroethene) == f"{conn}/b2-1-"
         assert rdkit_inchi.identity_fn(trans_difluoroethene) == f"{conn}/b2-1+"
+
+    def test_rdkit_inchi_over_tied_lewis_structures(self) -> None:
+        """Both drawings of a species with tied Lewis structures give one InChI."""
+        # Alone, NC=[NH+][O-] gives InChI=1S/CH4N2O/c2-1-3-4/h1,3H,2H2/b3-1-
+        expected = "InChI=1S/CH3N2O/c2-1-3-4/h1H,(H2-,2,3,4)/q-1/p+1"
+        for smiles in ("[NH2+]=CN[O-]", "NC=[NH+][O-]"):
+            assert rdkit_inchi.identity_fn(autogeom.from_smiles(smiles)) == expected
 
     @pytest.mark.parametrize(
         ("algorithm", "expected"),

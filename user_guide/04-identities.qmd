@@ -15,20 +15,20 @@ autostorage registers the following algorithms itself:
 
 | algorithm | kind | parent | value |
 |---|---|---|---|
-| `rdkit_inchi_conn` | `isomer` | | Connectivity InChI (no stereo layers), from `autogeom.inchi(geo, stereo=False)` |
-| `rdkit_inchi` | `stereoisomer` | | Standard InChI, from `autogeom.inchi` |
-| `rdkit_smiles` | `stereoisomer` | `rdkit_inchi` | SMILES, from `autogeom.smiles` |
-| `hill_formula` | `formula` | `rdkit_inchi` | Formula in Hill order, from `autogeom.formula` |
+| `rdkit_inchi_conn@0` | `isomer` | | Connectivity InChI (no stereo layers), from `autogeom.inchi(geo, stereo=False, resonance=True)` |
+| `rdkit_inchi@0` | `stereoisomer` | | Standard InChI, the smallest over the lowest-cost Lewis structures, from `autogeom.inchi(geo, resonance=True)` |
+| `rdkit_smiles@0` | `stereoisomer` | `rdkit_inchi@0` | SMILES, from `autogeom.smiles` |
+| `hill_formula@0` | `formula` | `rdkit_inchi@0` | Formula in Hill order, from `autogeom.formula` |
 | `pm_conn@0` | `isomer` | | Canonical JSON of `protomol.without_stereo(gra)` (a reaction graph in its canonical direction, `protomol.canonical_direction`), with the `atom_map`. It reads the graph but does not store it (see [Graphs](#graphs)) |
 | `pm_low_t@0` | `low_t_stereoisomer` | | The canonical graph under the low-T scheme: `protomol.with_parities(protomol.low_t(gra), geo)`, and for a reaction graph its `protomol.transition_state` in its canonical direction, as `protomol.to_json` of `canonical_form`, with the `atom_map`. It stores the graph (see [Graphs](#graphs)) |
 | `amchi_low_t@0` | `low_t_stereoisomer` | | The direction-free AMChI, computed by [amchi](https://github.com/avcopan/amchi) from the bonds of the point's graph, with the `atom_map`. A TS's value ends in `/r2`. It reads the graph but does not store it (see [AMChI](#amchi)) |
 
 When a `StationaryPointRow` is added through a `Database.session()`, an `IdentityRow` is attached to it for every registered algorithm, and regenerated if its geometry or `order` changes.
-Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn`, `rdkit_inchi`, and `rdkit_smiles`, are skipped for higher-order saddle points.
-Unrestricted algorithms such as `hill_formula` apply to all algorithms.
+Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn@0`, `rdkit_inchi@0`, and `rdkit_smiles@0`, are skipped for higher-order saddle points.
+Unrestricted algorithms such as `hill_formula@0` apply to all algorithms.
 The graph algorithms (`pm_conn@0`, `pm_low_t@0`, `amchi_low_t@0`) are not restricted by order: they apply to any point with a graph (see [Graphs](#graphs)).
 Stationary points with the same value share one `IdentityRow`.
-Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn` identity but have different `rdkit_inchi` identities.
+Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn@0` identity but have different `rdkit_inchi@0` identities.
 If an algorithm fails for a geometry (for example, InChI for a metal complex), an `IdentityGenerationWarning` is issued and that identity is skipped.
 
 Look stationary points up by identity with `query.stationary_point_by_identity`:

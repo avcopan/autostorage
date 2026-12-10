@@ -211,16 +211,19 @@ def rdkit_inchi_conn_identity_fn(
     other_geos: OtherGeometries = None,  # noqa: ARG001
 ) -> str:
     """Generate a connectivity InChI string with RDKit."""
-    return autogeom.inchi(geo, stereo=False)
+    return autogeom.inchi(geo, stereo=False, resonance=True)
 
 
 rdkit_inchi_conn = IdentityAlgorithmRegistry.register(
-    name="rdkit_inchi_conn",
+    name="rdkit_inchi_conn@0",
     kind=IdentityKind.ISOMER,
     identity_fn=rdkit_inchi_conn_identity_fn,
     orders={0},
 )
-"""Connectivity InChI from RDKit (kind: isomer; minima only)."""
+"""Connectivity InChI from RDKit (kind: isomer; minima only).
+
+The smallest over the lowest-cost Lewis structures, as for `rdkit_inchi`.
+"""
 
 
 def rdkit_inchi_identity_fn(
@@ -229,16 +232,22 @@ def rdkit_inchi_identity_fn(
     other_geos: OtherGeometries = None,  # noqa: ARG001
 ) -> str:
     """Generate a standard InChI string with RDKit."""
-    return autogeom.inchi(geo)
+    return autogeom.inchi(geo, resonance=True)
 
 
 rdkit_inchi = IdentityAlgorithmRegistry.register(
-    name="rdkit_inchi",
+    name="rdkit_inchi@0",
     kind=IdentityKind.STEREOISOMER,
     identity_fn=rdkit_inchi_identity_fn,
     orders={0},
 )
-"""Standard InChI from RDKit (kind: stereoisomer; minima only)."""
+"""Standard InChI from RDKit (kind: stereoisomer; minima only).
+
+The smallest InChI over the geometry's lowest-cost Lewis structures
+(`autogeom.inchi(geo, resonance=True)`): a charged species' InChI can depend on the
+structure written, even in its formula layer. `@0` marks how the InChI's input
+structure is chosen as experimental.
+"""
 
 
 def rdkit_smiles_identity_fn(
@@ -261,7 +270,7 @@ def rdkit_smiles_identity_fn(
 
 
 rdkit_smiles = IdentityAlgorithmRegistry.register(
-    name="rdkit_smiles",
+    name="rdkit_smiles@0",
     kind=IdentityKind.STEREOISOMER,
     identity_fn=rdkit_smiles_identity_fn,
     parent=rdkit_inchi,
@@ -283,7 +292,7 @@ def hill_formula_identity_fn(
 
 
 hill_formula = IdentityAlgorithmRegistry.register(
-    name="hill_formula",
+    name="hill_formula@0",
     kind=IdentityKind.FORMULA,
     identity_fn=hill_formula_identity_fn,
 )

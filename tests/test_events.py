@@ -774,15 +774,15 @@ class TestAddInchiConnIdentity:
             session.flush()
 
             # Stereo identities should be distinct
-            identity_stereo1 = _identity_for_algorithm(stat_point1, "rdkit_inchi")
-            identity_stereo2 = _identity_for_algorithm(stat_point2, "rdkit_inchi")
+            identity_stereo1 = _identity_for_algorithm(stat_point1, "rdkit_inchi@0")
+            identity_stereo2 = _identity_for_algorithm(stat_point2, "rdkit_inchi@0")
             assert identity_stereo1.id != identity_stereo2.id
             assert identity_stereo1.value == "InChI=1S/C2H2F2/c3-1-2-4/h1-2H/b2-1-"
             assert identity_stereo2.value == "InChI=1S/C2H2F2/c3-1-2-4/h1-2H/b2-1+"
 
             # Connectivity identities should match
-            identity_conn1 = _identity_for_algorithm(stat_point1, "rdkit_inchi_conn")
-            identity_conn2 = _identity_for_algorithm(stat_point2, "rdkit_inchi_conn")
+            identity_conn1 = _identity_for_algorithm(stat_point1, "rdkit_inchi_conn@0")
+            identity_conn2 = _identity_for_algorithm(stat_point2, "rdkit_inchi_conn@0")
             assert identity_conn1.id == identity_conn2.id
             assert identity_conn1.algorithm.kind == "isomer"
             assert identity_conn1.value == "InChI=1S/C2H2F2/c3-1-2-4/h1-2H"
@@ -814,11 +814,11 @@ class TestAddInchiIdentity:
             session.flush()
 
             assert len(_identities(stat_point)) == EXPECTED_IDENTITY_COUNT
-            identity = _identity_for_algorithm(stat_point, "rdkit_inchi")
+            identity = _identity_for_algorithm(stat_point, "rdkit_inchi@0")
             assert identity.algorithm.kind == "stereoisomer"
             assert identity.value == "InChI=1S/CH4/h1H4"
-            assert _identity_for_algorithm(stat_point, "rdkit_smiles").value == "C"
-            assert _identity_for_algorithm(stat_point, "hill_formula").value == "CH4"
+            assert _identity_for_algorithm(stat_point, "rdkit_smiles@0").value == "C"
+            assert _identity_for_algorithm(stat_point, "hill_formula@0").value == "CH4"
 
     def test_existing_inchi_identity_reused(
         self,
@@ -849,8 +849,8 @@ class TestAddInchiIdentity:
 
             assert len(_identities(stat1)) == EXPECTED_IDENTITY_COUNT
             assert len(_identities(stat2)) == EXPECTED_IDENTITY_COUNT
-            inchi1 = _identity_for_algorithm(stat1, "rdkit_inchi")
-            inchi2 = _identity_for_algorithm(stat2, "rdkit_inchi")
+            inchi1 = _identity_for_algorithm(stat1, "rdkit_inchi@0")
+            inchi2 = _identity_for_algorithm(stat2, "rdkit_inchi@0")
             assert inchi1.id == inchi2.id
             assert inchi1.value == "InChI=1S/CH4/h1H4"
 
@@ -888,8 +888,8 @@ class TestAddInchiIdentity:
 
             assert len(_identities(stat1)) == EXPECTED_IDENTITY_COUNT
             assert len(_identities(stat2)) == EXPECTED_IDENTITY_COUNT
-            inchi1 = _identity_for_algorithm(stat1, "rdkit_inchi")
-            inchi2 = _identity_for_algorithm(stat2, "rdkit_inchi")
+            inchi1 = _identity_for_algorithm(stat1, "rdkit_inchi@0")
+            inchi2 = _identity_for_algorithm(stat2, "rdkit_inchi@0")
             assert inchi1.id != inchi2.id
             assert inchi1.value == "InChI=1S/CH4/h1H4"
             assert inchi2.value == "InChI=1S/H2O/h1H2"
@@ -920,9 +920,9 @@ class TestAddInchiIdentity:
 
             # Identity should be auto-populated despite using relationship objects
             assert len(_identities(stat_point)) == EXPECTED_IDENTITY_COUNT
-            identity = _identity_for_algorithm(stat_point, "rdkit_inchi")
+            identity = _identity_for_algorithm(stat_point, "rdkit_inchi@0")
             assert identity.algorithm.kind == "stereoisomer"
-            assert identity.algorithm.name == "rdkit_inchi"
+            assert identity.algorithm.name == "rdkit_inchi@0"
             assert identity.value == "InChI=1S/CH4/h1H4"
 
 
@@ -1241,7 +1241,7 @@ class TestIdentityGenerationFailures:
                 session.commit()
 
             assert [(i.algorithm.name, i.value) for i in _identities(stp)] == [
-                ("hill_formula", "Cl2Fe")
+                ("hill_formula@0", "Cl2Fe")
             ]
 
     def test_empty_identity_value_skipped(
@@ -1350,7 +1350,7 @@ class TestOrderRestrictedIdentities:
             session.commit()
 
             names = {i.algorithm.name for i in _identities(stp)}
-            assert names == {"hill_formula"}
+            assert names == {"hill_formula@0"}
 
     def test_order_change_regenerates_identities(
         self,
@@ -1369,13 +1369,13 @@ class TestOrderRestrictedIdentities:
             )
             session.add(stp)
             session.commit()
-            assert "rdkit_inchi" in {i.algorithm.name for i in _identities(stp)}
+            assert "rdkit_inchi@0" in {i.algorithm.name for i in _identities(stp)}
 
             stp.order = 1
             session.commit()
             names = {i.algorithm.name for i in _identities(stp)}
             assert names == {
-                "hill_formula",
+                "hill_formula@0",
                 "pm_conn@0",
                 "pm_low_t@0",
                 "amchi_low_t@0",
@@ -1576,7 +1576,7 @@ class TestGraphIdentities:
             session.commit()
 
             assert _graph_identity_names(stp) == set()
-            assert {i.algorithm.name for i in _identities(stp)} == {"hill_formula"}
+            assert {i.algorithm.name for i in _identities(stp)} == {"hill_formula@0"}
             assert count_perceptions == []
 
     def test_order1_with_reaction_graph(
@@ -1815,7 +1815,7 @@ class TestGraphIdentities:
 
             names = {i.algorithm.name for i in _identities(stp)}
             assert "amchi_low_t@0" not in names
-            assert {"hill_formula", "pm_low_t@0"} <= names
+            assert {"hill_formula@0", "pm_low_t@0"} <= names
 
     def test_perception_failure_warns(
         self,
@@ -2025,10 +2025,11 @@ class TestGraphIdentities:
 
             after = {link.identity.algorithm_name: link for link in stp.identity_links}
             assert set(after) == set(before)
-            for name in ("rdkit_inchi", "rdkit_inchi_conn", "rdkit_smiles"):
+            for name in ("rdkit_inchi@0", "rdkit_inchi_conn@0", "rdkit_smiles@0"):
                 assert after[name] is before[name]
             assert (
-                after["hill_formula"].identity_id == before["hill_formula"].identity_id
+                after["hill_formula@0"].identity_id
+                == before["hill_formula@0"].identity_id
             )
             new_value = after["min_graph@0"].identity.value
             assert new_value == protomol.canonical_json(new_gra)
@@ -2127,7 +2128,7 @@ class TestIdentityResult:
             assert "bad_map@1" not in names
             assert link.identity.algorithm_cache is None
             # A plain-string identity has neither
-            formula = _link_for_algorithm(stp, "hill_formula")
+            formula = _link_for_algorithm(stp, "hill_formula@0")
             assert formula.atom_map is None
             assert formula.algorithm_cache is None
 
@@ -2147,9 +2148,9 @@ class TestIdentityResult:
             session.add(stp)
             session.commit()
 
-            link = _link_for_algorithm(stp, "hill_formula")
+            link = _link_for_algorithm(stp, "hill_formula@0")
             link.atom_map = atom_map
-            with pytest.raises(ValueError, match=f"'hill_formula'.*{stp.id}"):
+            with pytest.raises(ValueError, match=f"'hill_formula@0'.*{stp.id}"):
                 session.flush()
             session.rollback()
 
@@ -2176,11 +2177,13 @@ class TestPersistedSiblingIdentities:
             session.commit()
 
             # Replace the canonical SMILES with an equivalent, non-canonical one
-            smiles_link = _link_for_algorithm(stp1, "rdkit_smiles")
+            smiles_link = _link_for_algorithm(stp1, "rdkit_smiles@0")
             stp1.identity_links.remove(smiles_link)
             stp1.identity_links.append(
                 IdentityStationaryLink(
-                    identity=IdentityRow(algorithm_name="rdkit_smiles", value="[H]O[H]")
+                    identity=IdentityRow(
+                        algorithm_name="rdkit_smiles@0", value="[H]O[H]"
+                    )
                 )
             )
             session.commit()
@@ -2189,7 +2192,7 @@ class TestPersistedSiblingIdentities:
             session.add(stp2)
             session.commit()
 
-            assert _identity_for_algorithm(stp2, "rdkit_smiles").value == "[H]O[H]"
+            assert _identity_for_algorithm(stp2, "rdkit_smiles@0").value == "[H]O[H]"
 
 
 def _failing_hash_fn(
