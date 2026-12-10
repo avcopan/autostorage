@@ -10,9 +10,9 @@ authors = [
 ]
 dependencies = [
     "amchi==0.0.2",
-    "autogeom[rd]==0.0.7",  # rd: the InChI and SMILES identities
+    "autogeom[rd]==0.0.9",  # rd: the InChI and SMILES identities
     "pint>=0.24",
-    "protomol==0.0.5",
+    "protomol==0.0.6",
     "py3dmol>=2.5",  # `TrajectoryRow` animations
     # 2.10.0 breaks `default_factory` in SQLModel table rows (fixed in 2.10.1)
     "pydantic>=2.10.1",
