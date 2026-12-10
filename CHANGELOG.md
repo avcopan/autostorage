@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [0.0.28] - 2026-12-09
 ### Changed
 - Depends on `autogeom[rd]==0.0.9` (was 0.0.7) and `protomol==0.0.6` (was 0.0.5).
 
