@@ -29,14 +29,16 @@ _NO_EVAL = re.compile(r"^#\| *eval: *false *$", re.MULTILINE)
 def check_orca() -> None:
     """Exit unless OPI finds ORCA at the version of the stored outputs."""
     try:
-        version = str(Runner().get_version())
-    except RuntimeError as err:
+        version = Runner().get_version()
+    except (RuntimeError, FileNotFoundError) as err:
         sys.exit(f"ORCA not found ({err}): put ORCA {ORCA_VERSION} on the PATH.")
-    if version != ORCA_VERSION:
+    if version is None:
+        sys.exit("Could not read the ORCA version.")
+    if str(version) != ORCA_VERSION:
         sys.exit(f"Found ORCA {version}, the examples need {ORCA_VERSION}.")
 
 
-def examples(names: list[str]) -> list[Path]:
+def example_paths(names: list[str]) -> list[Path]:
     """The `.qmd` files of the named examples, or of all of them."""
     if not names:
         return sorted(EXAMPLES.glob("*.qmd"))
@@ -49,7 +51,9 @@ def examples(names: list[str]) -> list[Path]:
 def regenerate(qmd: Path) -> None:
     """Delete the example's folder and database, and run its cells again."""
     print(f"--- {qmd.stem}", flush=True)  # noqa: T201
-    shutil.rmtree(EXAMPLES / qmd.stem, ignore_errors=True)
+    folder = EXAMPLES / qmd.stem
+    if folder.exists():
+        shutil.rmtree(folder)
     # A stored job would be found again, and ORCA skipped
     (EXAMPLES / f"{qmd.stem}.db").unlink(missing_ok=True)
     cells = _PYTHON_CELL.findall(qmd.read_text())
@@ -61,7 +65,7 @@ def regenerate(qmd: Path) -> None:
 
 def main() -> None:
     """Check ORCA, rerun the examples, and clean their files."""
-    paths = examples(sys.argv[1:])
+    paths = example_paths(sys.argv[1:])
     check_orca()
     for qmd in paths:
         regenerate(qmd)

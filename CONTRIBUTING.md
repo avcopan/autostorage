@@ -40,7 +40,7 @@ Docstring examples run as doctests, so keep them working.
 The tests run every `examples/*.qmd`, without ORCA: the repository holds the output files of its jobs (the ones that `.gitignore` lets through), and an example runs ORCA only if they are missing.
 After changing a job in an example, or moving to a new ORCA version, run the example again with ORCA on the `PATH` and commit its folder:
 
-1. Run `pixi run examples-regen 04-goat` (several examples, or none for all of them). For each example, it deletes the example's folder and database (`examples/04-goat.db`) and runs the example's cells, so ORCA runs again. Then it runs `pixi run examples-clean`, which deletes the files that aren't needed, and removes the host name and directories from the rest.
+1. Run `pixi run examples-regen 04-goat` (several examples, or none for all of them): it reruns each example with ORCA, from an empty folder and database, and then runs `pixi run examples-clean`.
 2. Run `pixi run test`, then commit the example folders.
 
 The task stops unless ORCA is the version that `ORCA_VERSION` in `scripts/examples-regen.py` names (7.0.0), since the stored outputs record it; to move to a new version, change it there.
