@@ -8,7 +8,7 @@ sessions in the same process.
 import warnings
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
@@ -19,6 +19,7 @@ from autogeom import GeometryConversionError, ureg
 from autogeom.vib import PESPoint, stationary_point_order, vibrational_analysis
 from protomol import (
     AnyGraph,
+    MolGraph,
     StereoMolGraph,
     StereoReactionGraph,
     from_geometry,
@@ -938,9 +939,10 @@ def _check_graph_assignments(session: Session) -> None:
     """Check current assignments against their geometry, and add graph corrections.
 
     Checks the current assignment of each point given a new one, or whose geometry
-    or order changed: stereo. A graph correction becomes current by the rule, and is
-    then checked in turn. One read from the geometry in this flush (a new perception
-    or graph correction) isn't corrected, so a check can't loop.
+    or order changed: connectivity, then stereo (whose graph correction yields to a
+    connectivity one). A graph correction becomes current by the rule, and is then
+    checked in turn. One read from the geometry in this flush (a new perception or
+    graph correction) isn't corrected, so a check can't loop.
     """
     checked: set[int] = set()
     read_now = {
@@ -960,9 +962,18 @@ def _check_graph_assignments(session: Session) -> None:
                 continue
             current.check = GraphCheck.UNCHECKED
             current.check_details = {}
-            correction = _check_stereo(
-                point, current, geo_row, add_correction=id(current) not in read_now
+            # Connectivity first: its graph correction carries measured parities
+            add_correction = id(current) not in read_now
+            correction = _check_connectivity(
+                point, current, geo_row, add_correction=add_correction
             )
+            stereo = _check_stereo(
+                point,
+                current,
+                geo_row,
+                add_correction=add_correction and correction is None,
+            )
+            correction = correction or stereo
             if correction is not None:
                 session.add(correction)
                 read_now.add(id(correction))
@@ -1005,6 +1016,48 @@ def _record_check(
         assignment.check_details = {**assignment.check_details, name: findings}
     elif assignment.check == GraphCheck.UNCHECKED:
         assignment.check = GraphCheck.CONSISTENT
+
+
+def _check_connectivity(
+    point: StationaryPointRow,
+    assignment: GraphAssignmentRow,
+    geo_row: GeometryRow,
+    *,
+    add_correction: bool = True,
+) -> GraphAssignmentRow | None:
+    """Compare a minimum's bonds with its geometry's; return a graph correction.
+
+    A saddle point isn't compared. A borderline difference is marked, but not
+    corrected, as is any when `add_correction` is false, and one whose geometry
+    can't be re-perceived: it fails perception, or it splits into more fragments
+    than the graph has while charged (the charge can't be placed). A forced one is
+    corrected too, but the rule keeps it current. The graph correction of a graph
+    without stereo has none.
+    """
+    gra = assignment.graph
+    if point.order != 0 or not isinstance(gra, MolGraph | StereoMolGraph):
+        return None
+    changes = protomol.connectivity_changes(gra, geo_row)
+    findings: dict[str, Any] = {
+        name: [list(item) for item in items]
+        for name, items in asdict(changes).items()
+        if items
+    }
+    perceived = None
+    clear = changes.missing_bonds or changes.extra_bonds
+    placeable = not (changes.fragments and geo_row.charge)
+    if clear and placeable and add_correction:
+        try:
+            perceived = from_geometry(geo_row)
+        except _IDENTITY_ERRORS as err:
+            findings["error"] = _error_text(err)
+    _record_check(assignment, "connectivity", findings)
+    if perceived is None:
+        return None
+    if isinstance(gra, MolGraph):
+        # Keep the caller's choice of a graph without stereo
+        perceived = protomol.without_stereo(perceived)
+    return _assignment_from_geometry(point, perceived, corrects=assignment)
 
 
 def _check_stereo(
