@@ -1988,12 +1988,14 @@ class TestGraphIdentities:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A perception that disagrees is marked, but never corrected by itself."""
-        changes = protomol.connectivity_changes
+        mismatches = protomol.geometry_mismatches
 
         def _missing(gra: protomol.MolGraph, geo: Geometry) -> object:
-            return replace(changes(gra, geo), missing_bonds=((0, 1),))
+            found = mismatches(gra, geo)
+            missing = replace(found.connectivity, missing_bonds=((0, 1),))
+            return replace(found, connectivity=missing)
 
-        monkeypatch.setattr(protomol, "connectivity_changes", _missing)
+        monkeypatch.setattr(protomol, "geometry_mismatches", _missing)
         with graph_database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation()
@@ -2276,7 +2278,7 @@ class TestComplexes:
                 protomol.Fragment(atoms=(0, 1, 2, 3), charge=0, spin=1),
                 protomol.Fragment(atoms=(4, 5), charge=0, spin=2),
             )
-            assert _graph_identity_names(stp) >= _GRAPH_ALGORITHMS
+            assert {i.algorithm.name for i in _identities(stp)} >= _GRAPH_ALGORITHMS
 
     def test_ambiguous_fragment_spins_skip_graph_identities(
         self,
@@ -2328,7 +2330,7 @@ class TestComplexes:
             session.commit()
 
             assert stp.graph == gra
-            assert _graph_identity_names(stp) >= _GRAPH_ALGORITHMS
+            assert {i.algorithm.name for i in _identities(stp)} >= _GRAPH_ALGORITHMS
             for name in _GRAPH_ALGORITHMS:
                 link = _link_for_algorithm(stp, name)
                 assert link.graph_assignment_id == assignment.id
@@ -2612,12 +2614,12 @@ class TestConnectivityCorrections:
                 set(_ETHANOL_FROM_SMILES.bonds) - {(2, 8)}
             )
 
-    def test_borderline_bond_is_marked_not_corrected(
+    def test_bond_near_the_cutoff_agrees(
         self,
         graph_database: Database,
         make_ethanol_point: Callable[..., StationaryPointRow],
     ) -> None:
-        """A bond just past the cutoff marks the graph, which stays current."""
+        """A bond just past the cutoff, within the margin, agrees with the graph."""
         with graph_database.session() as session:
             stp = make_ethanol_point(1.35)
             session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
@@ -2625,20 +2627,15 @@ class TestConnectivityCorrections:
 
             [assignment] = stp.graph_assignments
             assert assignment.is_current
-            assert assignment.check == GraphCheck.INCONSISTENT
-            assert assignment.check_details == {
-                "connectivity": {
-                    "borderline_missing_bonds": [[2, 8]],
-                    "fragments": [[0, 1, 2, 3, 4, 5, 6, 7], [8]],
-                }
-            }
+            assert assignment.check == GraphCheck.CONSISTENT
+            assert assignment.check_details == {}
 
     def test_charged_split_is_marked_not_corrected(
         self,
         graph_database: Database,
         make_ethanol_point: Callable[..., StationaryPointRow],
     ) -> None:
-        """A charged geometry that splits keeps its graph: no place for the charge."""
+        """A charged geometry that splits fails perception: marked with the error."""
         with graph_database.session() as session:
             stp = make_ethanol_point(3.0, charge=1, spin=1)
             session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
@@ -2652,6 +2649,9 @@ class TestConnectivityCorrections:
                 [0, 1, 2, 3, 4, 5, 6, 7],
                 [8],
             ]
+            assert (
+                "carries charge 1" in assignment.check_details["connectivity"]["error"]
+            )
 
     def test_failed_perception_is_marked_not_corrected(
         self,
@@ -2678,12 +2678,12 @@ class TestConnectivityCorrections:
                 "GraphError: no Lewis structure"
             )
 
-    def test_saddle_point_is_not_compared(
+    def test_conformational_saddle_point_is_marked_not_corrected(
         self,
         graph_database: Database,
         make_ethanol_point: Callable[..., StationaryPointRow],
     ) -> None:
-        """A saddle point's species graph is never connectivity-checked."""
+        """A saddle point's species graph with a severed bond is only marked."""
         with graph_database.session() as session:
             stp = make_ethanol_point(3.0, order=1)
             session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
@@ -2691,7 +2691,13 @@ class TestConnectivityCorrections:
 
             [assignment] = stp.graph_assignments
             assert assignment.is_current
-            assert "connectivity" not in assignment.check_details
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details == {
+                "connectivity": {
+                    "missing_bonds": [[2, 8]],
+                    "fragments": [[0, 1, 2, 3, 4, 5, 6, 7], [8]],
+                }
+            }
 
     def test_stereo_correction_yields_to_connectivity(
         self,
@@ -2773,13 +2779,13 @@ class TestReactionGraphCheck:
             assert assignment.check_details == {}
             assert stp.graph == rxn
 
-    def test_distant_forming_bond_marks_assignment_inconsistent(
+    def test_wrong_reaction_graph_marks_assignment_inconsistent(
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
         ts_point: tuple[Geometry, protomol.ReactionGraph],
     ) -> None:
-        """A forming-bond partner not among the nearest atoms is flagged, not raised."""
+        """A graph whose bonds the TS geometry contradicts is flagged, not raised."""
         geo, _ = ts_point
         with graph_database.session() as session:
             stp = StationaryPointRow(
@@ -2797,14 +2803,48 @@ class TestReactionGraphCheck:
             assert assignment.is_current
             assert assignment.graph == _H2_LOSS_GRAPH
             assert assignment.check == GraphCheck.INCONSISTENT
+            # C2-H6 is a full bond (1.05 times the radius sum); H4-H6 is 2.7 times
             assert assignment.check_details == {
-                "reaction": {
-                    "distant_forming_bonds": [[4, 6]],
-                    "unstretched_breaking_bonds": [[2, 4]],
+                "connectivity": {
+                    "extra_bonds": [[2, 6]],
+                    "distant_reacting_bonds": [[4, 6]],
                 }
             }
             stmt = query.graph_assignments(check=GraphCheck.INCONSISTENT)
             assert session.exec(stmt).all() == [assignment]
+
+    def test_severed_spectator_bond_is_marked_not_corrected(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A TS whose spectator C1-H7 is severed is marked; nothing is corrected."""
+        geo, rxn = ts_point
+        coords = np.array(geo.coordinates)
+        away = coords[7] - coords[1]
+        coords[7] += 3.0 * away / np.linalg.norm(away)
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(
+                    **geo.model_dump(exclude={"coordinates"}), coordinates=coords
+                ),
+                calculation=make_calculation(),
+                order=1,
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=rxn)
+            session.add(assignment)
+            session.commit()
+
+            assert stp.graph_assignments == [assignment]
+            assert assignment.is_current
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details == {
+                "connectivity": {
+                    "missing_bonds": [[1, 7]],
+                    "fragments": [[0, 1, 2, 3, 4, 5, 6, 8, 9], [7]],
+                }
+            }
 
     def test_geometry_change_rechecks_current_assignment(
         self,
@@ -2837,8 +2877,9 @@ class TestReactionGraphCheck:
             assert stp.graph_assignments == [assignment]
             assert assignment.is_current
             assert assignment.check == GraphCheck.INCONSISTENT
-            assert assignment.check_details["reaction"] == {
-                "severed_breaking_bonds": [[0, 6]]
+            # C0-H6 and C2-H6 are now 3.6 and 2.9 times the radius sum
+            assert assignment.check_details["connectivity"] == {
+                "distant_reacting_bonds": [[0, 6], [2, 6]]
             }
 
     def test_caller_with_stereo_correction_is_reaction_checked(
@@ -2871,9 +2912,12 @@ class TestReactionGraphCheck:
             _, correction = stp.graph_assignments
             assert correction.is_current
             assert correction.corrects is caller
-            reaction = {"severed_breaking_bonds": [[0, 6]]}
-            assert caller.check_details == {"stereo": [1], "reaction": reaction}
-            assert correction.check_details == {"reaction": reaction}
+            connectivity = {"distant_reacting_bonds": [[0, 6], [2, 6]]}
+            assert caller.check_details == {
+                "connectivity": connectivity,
+                "stereo": [1],
+            }
+            assert correction.check_details == {"connectivity": connectivity}
 
 
 def _reversed_identity_fn(

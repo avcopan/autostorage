@@ -261,12 +261,14 @@ Each check that applies records its findings in `check_details`, under its own k
 
 | check | applies to | `check_details` | graph correction |
 |---|---|---|---|
-| connectivity (`protomol.connectivity_changes`) | a minimum's species graph | `"connectivity"`: the lists among `missing_bonds`, `extra_bonds`, `borderline_missing_bonds`, `borderline_extra_bonds` and `fragments` | a perception, for a clearly missing or extra bond |
+| connectivity (`protomol.geometry_mismatches(...).connectivity`) | any graph | `"connectivity"`: the lists among `missing_bonds`, `extra_bonds`, `fragments` and `distant_reacting_bonds`, and an `error` if the perception for a graph correction failed | on a minimum, a perception, for a missing or extra bond; on a saddle point, none |
 | stereo (`protomol.with_measured_parities`) | a graph with stereo sites | `"stereo"`: the sites whose parity disagrees | the parities re-read |
-| saddle point (`protomol.saddle_point_mismatches`) | a reaction graph | `"reaction"`: the lists of atom pairs among `distant_forming_bonds`, `unstretched_breaking_bonds` and `severed_breaking_bonds` | none |
 
-The saddle-point check asks that the atoms of each forming bond be among each other's nearest non-bonded atoms, and each breaking bond be stretched but not severed.
-Any finding marks the assignment `GraphCheck.INCONSISTENT`; one that passes every check that applies is `GraphCheck.CONSISTENT`, and one no check ran on stays `GraphCheck.UNCHECKED`: one superseded in the flush that added it, a forced assignment's graph correction (never current), or a plain species graph on a saddle point.
+The connectivity check compares bond lengths with 1.3 times the covalent-radius sum: a graph's bond is missing beyond 1.4 times, and a bond the graph lacks is extra within 1.2 times; a bond in between agrees either way.
+`fragments` lists the pieces the graph falls into with those differences made, if there are more of them than the graph has.
+On a reaction graph, the breaking and forming bonds are left out of that comparison and count as bonds for the pieces, and one whose atoms are beyond 2 times the radius sum is a distant reacting bond.
+A saddle point's graph is never corrected for its connectivity: the geometry can't tell a wrong graph from a search that landed on another saddle point.
+Any finding marks the assignment `GraphCheck.INCONSISTENT`; one that passes every check that applies is `GraphCheck.CONSISTENT`, and one no check ran on stays `GraphCheck.UNCHECKED`: one superseded in the flush that added it, or a forced assignment's graph correction (never current).
 A recheck clears the old result first, and a check never raises.
 
 #### Graph corrections
@@ -274,12 +276,12 @@ A recheck clears the old result first, and a check never raises.
 A check that finds the graph wrong may add a graph correction: a new assignment (`source=GraphSource.CORRECTION`) whose `corrects` is the wrong one.
 The graph correction becomes current and the graph identities follow it, while the original stays, marked `INCONSISTENT`; if the original is forced, it stays current instead (see [Forced assignments](#forced-assignments)).
 
-- **Connectivity**: a minimum's graph with a clearly missing or extra bond is corrected by a graph perceived from the geometry, without stereo if the graph had none.
-  A borderline bond only marks it, and so does a geometry that can't be re-perceived: one that splits into more fragments than the graph while charged (the charge can't be placed on a fragment), or whose perception fails (the error is under `check_details["connectivity"]["error"]`).
+- **Connectivity**: a minimum's graph with a missing or extra bond is corrected by a graph perceived from the geometry, without stereo if the graph had none.
+  A geometry that can't be perceived only marks it, with the error under `check_details["connectivity"]["error"]`: for example a charged geometry that splits (which fragment carries the charge isn't fixed), or a complex whose fragment spins fit more than one way (see [Sources](#sources)).
+  A saddle point's graph is only marked.
 - **Stereo**: a graph with a flipped stereo site is corrected by the same graph with the parities of its own sites re-read from the geometry; for a reaction graph, the reacting slots and the breaking and forming bonds are unchanged.
   If a connectivity correction is added, the stereo one isn't, since the perception reads its parities from the geometry; both findings mark the original.
-- **Saddle point**: a reaction graph that doesn't fit its saddle point is only marked.
-  One that also gets a stereo graph correction keeps its own findings, and the graph correction is checked too.
+  A graph only marked for its connectivity, such as a saddle point's, can still get a stereo graph correction, which is checked in turn.
 
 A graph correction is checked in turn, but not corrected again in the same flush.
 Here a graph of one enantiomer is assigned to a geometry of the other:
@@ -324,7 +326,7 @@ print(forced_correction.corrects is forced, forced_correction.is_current)  # Tru
 #### Queries
 
 `query.graph_assignments(check=..., is_corrected=..., source=...)` selects assignments, current or not, by their check result, by whether another assignment corrects them, and by source; each one's `stationary` is its point.
-Its inconsistent assignments that nothing corrects are the findings left standing, such as borderline bonds, a charged geometry that splits into fragments, reaction graphs that don't fit their saddle point, and failed perceptions; a forced graph that disagrees has a graph correction, though it stays current.
+Its inconsistent assignments that nothing corrects are the findings left standing, such as a charged geometry that splits into fragments, saddle points whose graph the geometry contradicts, and failed perceptions; a forced graph that disagrees has a graph correction, though it stays current.
 `query.stationary_points(graph_source=...)` selects points by the source of their current assignment:
 
 - `GraphSource.CALLER`: your own graph, current because nothing corrects it or it is forced.
