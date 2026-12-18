@@ -483,6 +483,7 @@ def resolve_graphs_and_identities_before_flush(
     _set_current_graph_assignments(session)
     _verify_graph_assignments(session)
     _check_graph_assignments(session)
+    _check_reaction_graphs(session)
     _add_registry_identities(session)
 
 
@@ -1086,6 +1087,36 @@ def _check_stereo(
 def _jsonable(site: int | tuple[int, int]) -> int | list[int]:
     """Return a stereo site as JSON: an atom, or a bond's two atoms."""
     return site if isinstance(site, int) else list(site)
+
+
+def _check_reaction_graphs(session: Session) -> None:
+    """Check a current reaction graph against its saddle point's geometry.
+
+    Runs on the assignments `_check_graph_assignments` checked, after it (it resets
+    the result, and may have made a graph correction current): the current one,
+    and each one a new graph correction in its chain of `corrects` supersedes. The
+    non-empty fields of `protomol.saddle_point_mismatches` go under
+    `check_details["reaction"]`; nothing raises and nothing is corrected.
+    """
+    for point, current in _assignments_to_check(session):
+        geo_row = _resolve_geometry(session, point)
+        if geo_row is None:
+            continue
+        assignment: GraphAssignmentRow | None = current
+        while assignment is not None:
+            gra = assignment.graph
+            if gra is not None and _is_reaction(gra):
+                mismatches = protomol.saddle_point_mismatches(gra, geo_row)
+                findings = {
+                    name: [list(bond) for bond in bonds]
+                    for name, bonds in asdict(mismatches).items()
+                    if bonds
+                }
+                _record_check(assignment, "reaction", findings)
+            new_correction = assignment.source == GraphSource.CORRECTION and (
+                assignment in session.new
+            )
+            assignment = assignment.corrects if new_correction else None
 
 
 def _hessian_order(geo_row: GeometryRow, hess: PropertyValueRow) -> int | None:

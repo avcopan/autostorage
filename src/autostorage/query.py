@@ -140,7 +140,8 @@ def graph_assignments(
 
     For example, ``graph_assignments(check=GraphCheck.INCONSISTENT)`` selects the
     assignments whose graph disagrees with their point's geometry: missing or extra
-    bonds, flipped stereo sites, and failed perceptions.
+    bonds, flipped stereo sites, reaction graphs the saddle point doesn't fit, and
+    failed perceptions.
 
     Args:
         check: Result of the assignments' check against the geometry.

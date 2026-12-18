@@ -30,6 +30,7 @@ from autostorage import (
     ModelHashProtocol,
     StationaryOrderWarning,
     events,
+    query,
 )
 from autostorage.database import Database
 from autostorage.events import MAX_MODEL_HASH_LENGTH
@@ -2029,7 +2030,7 @@ class TestGraphIdentities:
             [assignment] = stp.graph_assignments
             assert assignment.is_current
             assert assignment.source == GraphSource.CALLER
-            assert assignment.check == GraphCheck.UNCHECKED
+            assert assignment.check == GraphCheck.CONSISTENT
             assert not assignment.is_forced
             link = _link_for_algorithm(stp, "pm_low_t@0")
             assert link.graph_assignment_id == assignment.id
@@ -2610,6 +2611,157 @@ class TestConnectivityCorrections:
                 GraphSource.CORRECTION,
             ]
             assert stp.graph == protomol.from_smiles(_EPIMER_SMILES)
+
+
+_H2_LOSS_GRAPH = protomol.ReactionGraph(
+    symbols=["C", "C", "C", "O", "H", "H", "H", "H", "H", "H"],
+    bonds=[
+        (0, 1),
+        (0, 2),
+        (0, 5),
+        (0, 6),
+        (1, 7),
+        (1, 8),
+        (1, 9),
+        (2, 3),
+        (2, 4),
+        (4, 6),
+    ],
+    breaking=[(0, 6), (2, 4)],
+    forming=[(4, 6)],
+)
+"""H2 loss from C0 and C2, which the `ts_point` geometry doesn't fit.
+
+H4 and H6 are not among each other's nearest atoms, and C2-H4 is a full bond.
+"""
+
+
+class TestReactionGraphCheck:
+    """A reaction graph is checked against its saddle point's geometry."""
+
+    def test_consistent_ts_marks_assignment_consistent(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A TS geometry that fits its reaction graph marks it consistent."""
+        geo, rxn = ts_point
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=rxn)
+            session.add(assignment)
+            session.commit()
+
+            assert assignment.check == GraphCheck.CONSISTENT
+            assert assignment.check_details == {}
+            assert stp.graph == rxn
+
+    def test_distant_forming_bond_marks_assignment_inconsistent(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A forming-bond partner not among the nearest atoms is flagged, not raised."""
+        geo, _ = ts_point
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=_H2_LOSS_GRAPH)
+            session.add(assignment)
+            session.commit()
+            assignment_id = assignment.id
+        with graph_database.session() as session:
+            assignment = session.get(GraphAssignmentRow, assignment_id)
+            assert assignment is not None
+            assert assignment.is_current
+            assert assignment.graph == _H2_LOSS_GRAPH
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details == {
+                "reaction": {
+                    "distant_forming_bonds": [[4, 6]],
+                    "unstretched_breaking_bonds": [[2, 4]],
+                }
+            }
+            stmt = query.graph_assignments(check=GraphCheck.INCONSISTENT)
+            assert session.exec(stmt).all() == [assignment]
+
+    def test_geometry_change_rechecks_current_assignment(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A new geometry that severs a breaking bond marks it inconsistent."""
+        geo, rxn = ts_point
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=rxn)
+            session.add(assignment)
+            session.commit()
+            assert assignment.check == GraphCheck.CONSISTENT
+
+            # Pull H6 2 Å further from C2, away from both carbons
+            coords = np.array(geo.coordinates)
+            away = coords[6] - coords[2]
+            coords[6] += 2.0 * away / np.linalg.norm(away)
+            stp.geometry = GeometryRow(
+                **geo.model_dump(exclude={"coordinates"}), coordinates=coords
+            )
+            session.commit()
+
+            assert stp.graph_assignments == [assignment]
+            assert assignment.is_current
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details["reaction"] == {
+                "severed_breaking_bonds": [[0, 6]]
+            }
+
+    def test_caller_with_stereo_correction_is_reaction_checked(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A caller's graph keeps its own reaction findings next to its correction's."""
+        geo, rxn = ts_point
+        # Pull H6 2 Å further from C2, severing the breaking bond C0-H6
+        coords = np.array(geo.coordinates)
+        away = coords[6] - coords[2]
+        coords[6] += 2.0 * away / np.linalg.norm(away)
+        severed = geo.model_copy(update={"coordinates": coords})
+        stereo = protomol.with_parities(
+            protomol.transition_state(protomol.low_t(rxn)), geo
+        )
+        flipped = protomol.enantiomer(stereo)
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**severed.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+            )
+            caller = GraphAssignmentRow(stationary=stp, graph=flipped)
+            session.add(caller)
+            session.commit()
+
+            _, correction = stp.graph_assignments
+            assert correction.is_current
+            assert correction.corrects is caller
+            reaction = {"severed_breaking_bonds": [[0, 6]]}
+            assert caller.check_details == {"stereo": [1], "reaction": reaction}
+            assert correction.check_details == {"reaction": reaction}
 
 
 def _reversed_identity_fn(
