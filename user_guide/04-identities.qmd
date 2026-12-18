@@ -25,7 +25,7 @@ autostorage registers the following algorithms itself:
 
 When a `StationaryPointRow` is added through a `Database.session()`, an `IdentityRow` is attached to it for every registered algorithm, and regenerated if its geometry or `order` changes.
 Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn`, `rdkit_inchi`, and `rdkit_smiles`, are skipped for higher-order saddle points.
-Unrestricted algorithms such as `hill_formula` apply to all algorithms.
+Unrestricted algorithms such as `hill_formula` apply to every order.
 The graph algorithms (`pm_conn@0`, `pm_low_t@0`, `amchi_low_t@0`) are not restricted by order: they apply to any point with a graph (see [Graphs](#graphs)).
 Stationary points with the same value share one `IdentityRow`.
 Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn` identity but have different `rdkit_inchi` identities.
@@ -176,14 +176,8 @@ with Database(":memory:") as db, db.session() as session:
 For a saddle point, `protomol.reaction_graph` builds the graph from those of the reactant and the product.
 See the example "Logging a Saddle Point Optimization".
 
-Graph algorithms (those with `uses_graph=True`) are passed the graph; the others are passed `None`.
-Without a graph:
-
-- a minimum (`order == 0`) gets the graph perceived from its geometry with `protomol.from_geometry`, once per flush and only if a graph algorithm applies to it (the perceived graph is not stored as an assignment yet);
-- a saddle point (`order != 0`) skips the graph algorithms, since its breaking and forming bonds can't be read from one geometry.
-
-If no graph can be perceived, an `IdentityGenerationWarning` is issued and the graph algorithms are skipped.
-Since `pm_conn@0` and `pm_low_t@0` are built in, every minimum without a graph has its graph perceived once (one Lewis-structure perception).
+Graph algorithms (those with `uses_graph=True`) are passed the current assignment's graph; the others are passed `None`.
+A point stored without an assignment gets one perceived from its geometry (see [Sources](#sources)).
 
 `pm_low_t@0` reassigns the graph's stereo sites with the low-T scheme (`protomol.low_t`, protomol P54 and P57): it keeps the sites the graph shares with the scheme, with their parities, drops the others, and reads the parity of each added site from the geometry (`protomol.with_parities`). So a plain `MolGraph` gives the same value as the perceived graph, and the two N invertomers of an amine get different values, though `rdkit_inchi` gives them one.
 
@@ -199,15 +193,138 @@ A charged point (formal charges are out of scope), or one whose stereocenter has
 
 ### Assigned graphs
 
-A `GraphAssignmentRow` records a graph claimed for a point: its `source` (`GraphSource.CALLER` for one you add), an `is_forced` flag, its `check` against the geometry, and a `created_at` timestamp.
+A `GraphAssignmentRow` records a graph claimed for a point, which can be wrong.
+Besides the `graph` (`None` if perception failed), it holds:
+
+- `source`, where the graph came from (see [Sources](#sources)).
+- `is_forced`, set by you to keep the graph whatever the checks find (see [Forced assignments](#forced-assignments)).
+- `check` and `check_details`, the result of checking the graph against the geometry (see [Checks](#checks)).
+- `corrects`, for a graph correction, the assignment it corrects (see [Graph corrections](#graph-corrections)).
+- `is_current`, whether it is the point's current assignment, and a `created_at` timestamp.
+
 An assignment is never edited: to change a point's graph, add a new one.
-On flush, the newest caller assignment (the last added, not the latest timestamp) becomes the point's current one (`is_current`), and `stp.graph`, which is read-only, returns its graph.
-`stp.graph_assignments` lists them all, oldest first.
+`stp.graph_assignments` lists a point's assignments, oldest first, and `stp.graph`, which is read-only, returns the current one's graph.
+
+#### Sources
+
+- `GraphSource.CALLER`, the default: a graph you add.
+- `GraphSource.PERCEIVED`: a first perception, correcting nothing: a graph read from the geometry by `protomol.from_geometry` (one Lewis-structure perception).
+  A point stored without an assignment, of any order, gets one on flush.
+- `GraphSource.CORRECTION`: a graph correction, added by a check (see [Graph corrections](#graph-corrections)). How it was built is in the `check_details` of the assignment it corrects.
+
+Both record the `autostorage_version` that read the graph from the geometry (autostorage pins its own libraries, so its version fixes theirs).
+
+A saddle point's perceived graph is a species graph, since its breaking and forming bonds can't be read from one geometry, so it gets its species' graph identities: it is a conformational saddle point.
+`query.stationary_points(order=1, graph_source=GraphSource.PERCEIVED)` finds the saddle points whose graph is only perceived, which may be reactive saddle points stored without their graph.
+
+If no graph can be perceived, the perceived assignment holds no graph and is marked `GraphCheck.INCONSISTENT`, with the error under `check_details["perception"]`; an `IdentityGenerationWarning` is issued and the graph algorithms are skipped.
+When the point's geometry or `order` changes, it is perceived again, and the new perception becomes current.
+
+#### The current assignment
+
+On flush, each point gets one current assignment (`is_current`), by this rule:
+
+- A new caller assignment becomes current, even over a graph correction. Of several added at once, the last added wins.
+- A graph correction becomes current in place of the assignment it corrects, unless that one is forced.
+- A perceived assignment becomes current if the point has none, or its current one is a failed perception.
+
+The `created_at` timestamp is a record only: it never decides which assignment is current.
+The identities follow the current assignment:
 
 - **A new assignment** reruns only the point's `uses_graph` identities; its other links are kept. The old `IdentityRow`s stay, as identities are never deleted.
-- **A new geometry or `order`** regenerates every identity, from the current assignment.
+- **A new geometry or `order`** regenerates every identity, from the current assignment, which the point keeps.
 - Each graph identity's link records the assignment it was computed from (`IdentityStationaryLink.graph_assignment`).
-- An assigned graph whose symbols aren't the geometry's, in order, raises a `ValueError` on flush, for a new assignment or the current one when the geometry changes.
+- An assigned graph whose symbols aren't the geometry's, in order, raises a `ValueError` on flush, for a new assignment or the current one when the geometry changes: a geometry whose atoms aren't the graph's, in order, belongs to a new stationary point.
+
+#### Checks
+
+On flush, the current assignment is checked against the geometry if it is new or the point's geometry or `order` changed.
+A new perception is checked too, and should pass; it is never corrected, since a graph correction would be read from the same geometry.
+Each check that applies records its findings in `check_details`, under its own key, present only if it found something; a key holding fields lists only the non-empty ones:
+
+| check | applies to | `check_details` | graph correction |
+|---|---|---|---|
+| connectivity (`protomol.connectivity_changes`) | a minimum's species graph | `"connectivity"`: the lists among `missing_bonds`, `extra_bonds`, `borderline_missing_bonds`, `borderline_extra_bonds` and `fragments` | a perception, for a clearly missing or extra bond |
+| stereo (`protomol.with_measured_parities`) | a graph with stereo sites | `"stereo"`: the sites whose parity disagrees | the parities re-read |
+| saddle point (`protomol.saddle_point_mismatches`) | a reaction graph | `"reaction"`: the lists of atom pairs among `distant_forming_bonds`, `unstretched_breaking_bonds` and `severed_breaking_bonds` | none |
+
+The saddle-point check asks that the atoms of each forming bond be among each other's nearest non-bonded atoms, and each breaking bond be stretched but not severed.
+Any finding marks the assignment `GraphCheck.INCONSISTENT`; one that passes every check that applies is `GraphCheck.CONSISTENT`, and one no check ran on stays `GraphCheck.UNCHECKED`: one superseded in the flush that added it, a forced assignment's graph correction (never current), or a plain species graph on a saddle point.
+A recheck clears the old result first, and a check never raises.
+
+#### Graph corrections
+
+A check that finds the graph wrong may add a graph correction: a new assignment (`source=GraphSource.CORRECTION`) whose `corrects` is the wrong one.
+The graph correction becomes current and the graph identities follow it, while the original stays, marked `INCONSISTENT`; if the original is forced, it stays current instead (see [Forced assignments](#forced-assignments)).
+
+- **Connectivity**: a minimum's graph with a clearly missing or extra bond is corrected by a graph perceived from the geometry, without stereo if the graph had none.
+  A borderline bond only marks it, and so does a geometry that can't be re-perceived: one that splits into more fragments than the graph while charged (the charge can't be placed on a fragment), or whose perception fails (the error is under `check_details["connectivity"]["error"]`).
+- **Stereo**: a graph with a flipped stereo site is corrected by the same graph with the parities of its own sites re-read from the geometry; for a reaction graph, the reacting slots and the breaking and forming bonds are unchanged.
+  If a connectivity correction is added, the stereo one isn't, since the perception reads its parities from the geometry; both findings mark the original.
+- **Saddle point**: a reaction graph that doesn't fit its saddle point is only marked.
+  One that also gets a stereo graph correction keeps its own findings, and the graph correction is checked too.
+
+A graph correction is checked in turn, but not corrected again in the same flush.
+Here a graph of one enantiomer is assigned to a geometry of the other:
+
+```{python}
+from autostorage import GraphCheck, GraphSource, query
+
+mirror_geo = protomol.embed(protomol.from_smiles("C[C@H](O)/C=C/C"))
+model = ModelRow(program="orca", method="hf", basis="sto-3g")
+calc = CalculationRow(model=model, calc_type="optimization")
+stp = StationaryPointRow(
+    geometry=GeometryRow(**mirror_geo.model_dump()), calculation=calc, order=0
+)
+
+db = Database(":memory:")
+session = db.session()
+session.add(GraphAssignmentRow(stationary=stp, graph=protomol.examples.species()))
+session.commit()
+original, correction = stp.graph_assignments
+print(original.check, original.check_details)  # inconsistent {'stereo': [1]}
+print(correction.source, correction.corrects is original, correction.is_current)
+```
+
+#### Forced assignments
+
+Set `is_forced=True` when you know the graph is right and the checks may not be, such as a bond the geometry stretches past the perception's cutoff.
+A forced assignment is still checked and marked, and gets the same graph correction as any other, so you can see what the geometry supports; but the correction never supersedes it, so the forced assignment stays current, and the identities follow it, until you add another.
+The correction is not current, so it is never checked (`GraphCheck.UNCHECKED`).
+Continuing the example, forcing the first graph makes it current again, next to the parities the geometry supports:
+
+```{python}
+forced = GraphAssignmentRow(
+    stationary=stp, graph=protomol.examples.species(), is_forced=True
+)
+session.add(forced)
+session.commit()
+print(forced.is_current, forced.check)  # True inconsistent
+forced_correction = stp.graph_assignments[-1]
+print(forced_correction.corrects is forced, forced_correction.is_current)  # True False
+```
+
+#### Queries
+
+`query.graph_assignments(check=..., is_corrected=..., source=...)` selects assignments, current or not, by their check result, by whether another assignment corrects them, and by source; each one's `stationary` is its point.
+Its inconsistent assignments that nothing corrects are the findings left standing, such as borderline bonds, a charged geometry that splits into fragments, reaction graphs that don't fit their saddle point, and failed perceptions; a forced graph that disagrees has a graph correction, though it stays current.
+`query.stationary_points(graph_source=...)` selects points by the source of their current assignment:
+
+- `GraphSource.CALLER`: your own graph, current because nothing corrects it or it is forced.
+- `GraphSource.CORRECTION`: any graph correction.
+- `GraphSource.PERCEIVED`: a perception, or a graph correction whose chain of `corrects` leads back to one, so a graph only ever read from the geometry. It overlaps `CORRECTION`, but never `CALLER`.
+
+Here the points whose current graph is your own:
+
+```{python}
+stmt = query.graph_assignments(check=GraphCheck.INCONSISTENT, is_corrected=True)
+print(session.exec(stmt).all() == [original, forced])  # True
+stmt = query.stationary_points(graph_source=GraphSource.CALLER)
+print(session.exec(stmt).all() == [stp])  # True
+
+session.close()
+db.close()
+```
 
 ## Errors
 
