@@ -20,6 +20,7 @@ from .models import (
     CalculationGeometryLink,
     CalculationRow,
     GeometryRow,
+    GraphAssignmentRow,
     IdentityAlgorithmRow,
     IdentityRow,
     IdentityStationaryLink,
@@ -36,7 +37,7 @@ from .models import (
     identity_value_hash,
 )
 from .property import PropertyKind
-from .types import Role
+from .types import GraphSource, Role
 
 __all__ = [
     "calculations",
@@ -62,6 +63,7 @@ def stationary_points(  # noqa: PLR0913
     calc_type: str | None = None,
     order: int | None = None,
     has_steps: bool | None = None,
+    graph_source: GraphSource | None = None,
     include_pseudo: bool = False,
 ) -> SelectOfScalar[StationaryPointRow]:
     """Select stationary points.
@@ -75,6 +77,9 @@ def stationary_points(  # noqa: PLR0913
         calc_type: Type of the calculation that found the points.
         order: Order of the points: 0 for minima, 1 for saddle points.
         has_steps: Whether the points are in any stage of a step.
+        graph_source: Source of the points' current graph assignment, e.g.
+            `GraphSource.PERCEIVED` with ``order=1`` for saddle points whose graph
+            is only perceived.
         include_pseudo: Whether to also select pseudo stationary points.
     """
     stmt = select(StationaryPointRow)
@@ -113,6 +118,12 @@ def stationary_points(  # noqa: PLR0913
             .exists()
         )
         stmt = stmt.where(in_step if has_steps else ~in_step)
+    if graph_source is not None:
+        current_from = select(GraphAssignmentRow.stationary_id).where(
+            col(GraphAssignmentRow.is_current).is_(True),
+            col(GraphAssignmentRow.source) == graph_source,
+        )
+        stmt = stmt.where(point_id.in_(current_from))
     if not include_pseudo:
         stmt = stmt.where(col(StationaryPointRow.is_pseudo).is_(False))
     return stmt

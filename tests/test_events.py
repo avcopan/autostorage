@@ -16,6 +16,7 @@ from protomol import AnyGraph
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+import autostorage
 from autostorage import (
     IdentityAlgorithmRegistry,
     IdentityGenerationWarning,
@@ -64,6 +65,16 @@ KIND_GRAPH_EXCLUDED_COUNT = NON_GRAPH_IDENTITY_COUNT + 3
 `amchi_low_t@0` included)."""
 EXPECTED_IDENTITY_COUNT = KIND_GRAPH_EXCLUDED_COUNT
 NATOMS_THREE = 3
+# Ethanol and dimethyl ether, with the same symbols in the same order
+_C2H6O = ["C", "C", "O", "H", "H", "H", "H", "H", "H"]
+_ETHANOL = protomol.StereoMolGraph(
+    symbols=_C2H6O,
+    bonds=[(0, 1), (1, 2), (0, 3), (0, 4), (0, 5), (1, 6), (1, 7), (2, 8)],
+)
+_DIMETHYL_ETHER = protomol.StereoMolGraph(
+    symbols=_C2H6O,
+    bonds=[(0, 2), (1, 2), (0, 3), (0, 4), (0, 5), (1, 6), (1, 7), (1, 8)],
+)
 NATOMS_TWO = 2
 N_BUILTIN_HASHES = 2  # minimal@1 and exact@1
 
@@ -1289,24 +1300,21 @@ class TestIdentitiesOnGeometryChange:
         self,
         database: Database,
         make_calculation: Callable[[], CalculationRow],
-        make_geometry_methane: Callable[[], GeometryRow],
-        make_geometry_water: Callable[[], GeometryRow],
     ) -> None:
         """Reassigning `geometry` replaces the stationary point's identities."""
         with database.session() as session:
             stp = StationaryPointRow(
-                geometry=make_geometry_water(), calculation=make_calculation()
+                geometry=GeometryRow(**protomol.embed(_ETHANOL).model_dump()),
+                calculation=make_calculation(),
             )
             session.add(stp)
             session.commit()
-            assert "H2O" in {i.value for i in _identities(stp)}
+            ethanol = _identity_for_algorithm(stp, "rdkit_inchi").value
 
-            stp.geometry = make_geometry_methane()
+            stp.geometry = GeometryRow(**protomol.embed(_DIMETHYL_ETHER).model_dump())
             session.commit()
 
-            values = {i.value for i in _identities(stp)}
-            assert "CH4" in values
-            assert "H2O" not in values
+            assert _identity_for_algorithm(stp, "rdkit_inchi").value != ethanol
 
     def test_reassigned_geometry_discards_algorithm_cache(
         self,
@@ -1343,7 +1351,7 @@ class TestOrderRestrictedIdentities:
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
     ) -> None:
-        """A first-order saddle point gets only its formula identity."""
+        """A first-order saddle point gets no InChI or SMILES identities."""
         with database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation(), order=1
@@ -1352,7 +1360,8 @@ class TestOrderRestrictedIdentities:
             session.commit()
 
             names = {i.algorithm.name for i in _identities(stp)}
-            assert names == {"hill_formula"}
+            assert names.isdisjoint({"rdkit_inchi", "rdkit_inchi_conn", "rdkit_smiles"})
+            assert "hill_formula" in names
 
     def test_order_change_regenerates_identities(
         self,
@@ -1360,11 +1369,7 @@ class TestOrderRestrictedIdentities:
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
     ) -> None:
-        """Changing `order` adds or removes the order-restricted identities.
-
-        A minimum's graph is perceived on the fly, not assigned, so the saddle
-        point has no graph and skips the graph identities.
-        """
+        """Changing `order` adds or removes the order-restricted identities."""
         with database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation()
@@ -1376,7 +1381,8 @@ class TestOrderRestrictedIdentities:
             stp.order = 1
             session.commit()
             names = {i.algorithm.name for i in _identities(stp)}
-            assert names == {"hill_formula"}
+            assert "rdkit_inchi" not in names
+            assert "hill_formula" in names
 
             stp.order = 0
             session.commit()
@@ -1542,38 +1548,58 @@ class TestGraphIdentities:
         make_geometry_water: Callable[[], GeometryRow],
         count_perceptions: list[Geometry],
     ) -> None:
-        """A minimum without a graph gets the perceived one, perceived once."""
+        """A minimum without a graph gets a perceived assignment, perceived once."""
         geo = make_geometry_water()
+        expected = protomol.from_geometry(geo)
         with graph_database.session() as session:
             stp = StationaryPointRow(geometry=geo, calculation=make_calculation())
             session.add(stp)
             session.commit()
-
+            stp.geometry = make_geometry_water()
+            session.commit()
+            stp_id = stp.id
+        with graph_database.session() as session:
+            stp = session.get(StationaryPointRow, stp_id)
+            assert stp is not None
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.source == GraphSource.PERCEIVED
+            assert assignment.graph == expected
+            assert assignment.autostorage_version == autostorage.__version__
             value = _identity_for_algorithm(stp, "min_graph@0").value
-            assert value == protomol.canonical_json(protomol.from_geometry(geo))
-            assert _identity_for_algorithm(stp, "atom_count_graph").value == "3"
+            assert value == protomol.canonical_json(assignment.graph)
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.graph_assignment_id == assignment.id
             assert len(count_perceptions) == 1
-            assert _link_for_algorithm(stp, "min_graph@0").graph_assignment_id is None
 
-    def test_order1_without_graph_skips(
+    def test_order1_perceives_species_graph(
         self,
-        graph_database: Database,
+        database: Database,
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
-        count_perceptions: list[Geometry],
     ) -> None:
-        """A saddle point without an assignment gets no graph or graph identities."""
-        with graph_database.session() as session:
-            stp = StationaryPointRow(
+        """A saddle point without an assignment gets its species' graph identities.
+
+        It is a conformational saddle point: its perceived graph is a species graph.
+        """
+        with database.session() as session:
+            minimum = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
+            )
+            saddle = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation(), order=1
             )
-            session.add(stp)
+            session.add_all([minimum, saddle])
             session.commit()
 
-            assert _graph_identity_names(stp) == set()
-            assert {i.algorithm.name for i in _identities(stp)} == {"hill_formula"}
-            assert stp.graph is None
-            assert count_perceptions == []
+            [assignment] = saddle.graph_assignments
+            assert assignment.source == GraphSource.PERCEIVED
+            assert saddle.graph == protomol.from_geometry(saddle.geometry)
+            assert _graph_identity_names(saddle) == _graph_identity_names(minimum)
+            for name in _graph_identity_names(saddle):
+                assert _identity_for_algorithm(saddle, name) is _identity_for_algorithm(
+                    minimum, name
+                )
 
     def test_order1_with_reaction_graph(
         self,
@@ -1859,14 +1885,14 @@ class TestGraphIdentities:
             assert "amchi_low_t@0" not in names
             assert {"hill_formula", "pm_low_t@0"} <= names
 
-    def test_perception_failure_warns(
+    def test_perception_failure_recorded(
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """If no graph can be perceived, the graph identities are skipped."""
+        """A failed perception is an empty, inconsistent assignment; graph IDs skip."""
 
         def _fail(geo: Geometry) -> protomol.StereoMolGraph:  # noqa: ARG001
             msg = "no Lewis structure"
@@ -1883,6 +1909,52 @@ class TestGraphIdentities:
 
             assert _graph_identity_names(stp) == set()
             assert len(_identities(stp)) == NON_GRAPH_IDENTITY_COUNT
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.source == GraphSource.PERCEIVED
+            assert assignment.graph is None
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert "no Lewis structure" in assignment.check_details["perception"]
+
+    def test_failed_perception_is_retried_on_geometry_change(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A new geometry is perceived again; the new perception becomes current."""
+
+        def _fail(geo: Geometry) -> protomol.StereoMolGraph:  # noqa: ARG001
+            msg = "no Lewis structure"
+            raise protomol.GraphError(msg)
+
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
+            )
+            session.add(stp)
+            with monkeypatch.context() as patch:
+                patch.setattr(events, "from_geometry", _fail)
+                with pytest.warns(IdentityGenerationWarning):
+                    session.commit()
+            [failed] = stp.graph_assignments
+
+            geo = make_geometry_water()
+            geo.coordinates = geo.coordinates * 1.01
+            stp.geometry = geo
+            session.commit()
+
+            assert [a.source for a in stp.graph_assignments] == [
+                GraphSource.PERCEIVED,
+                GraphSource.PERCEIVED,
+            ]
+            _, perceived = stp.graph_assignments
+            assert not failed.is_current
+            assert perceived.is_current
+            assert stp.graph == protomol.from_geometry(geo)
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.graph_assignment_id == perceived.id
 
     def test_graph_survives_new_session(
         self,
@@ -1929,11 +2001,12 @@ class TestGraphIdentities:
             )
             session.add(stp)
             session.commit()
-            assert _graph_identity_names(stp) == set()
 
             session.add(GraphAssignmentRow(stationary_id=stp.id, graph=rxn))
             session.commit()
             assert stp.graph == rxn
+            current = [a.source for a in stp.graph_assignments if a.is_current]
+            assert current == [GraphSource.CALLER]
             assert {"pm_low_t@0", "atom_count_graph"} <= {
                 i.algorithm.name for i in _identities(stp)
             }
@@ -1990,7 +2063,7 @@ class TestGraphIdentities:
             stp.geometry = GeometryRow(
                 **geo.relabel_atoms([n - 1, *range(n - 1)]).model_dump()
             )
-            with pytest.raises(ValueError, match="symbols"):
+            with pytest.raises(ValueError, match="as a new StationaryPointRow"):
                 session.flush()
 
     def test_order_change_keeps_graph(

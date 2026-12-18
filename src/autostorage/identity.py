@@ -81,9 +81,8 @@ class IdentityAlgorithm:
         orders: Stationary point orders the algorithm applies to. `None` if it
             applies to any order.
         uses_graph: Whether `identity_fn` reads `gra`. Such an algorithm is passed
-            the graph of the point's current assignment (perceived from the
-            geometry for a minimum without one), and is skipped for a saddle point
-            without one.
+            the graph of the point's current assignment, and is skipped for a
+            point whose assignment has no graph (a failed perception).
     """
 
     name: str
@@ -152,8 +151,8 @@ class IdentityAlgorithmRegistry:
                 among the stationary points that share the parent identity.
             orders: Stationary point orders the algorithm applies to. `None` if it
                 applies to any order.
-            uses_graph: Whether `identity_fn` reads its `gra` argument. Graphs are
-                only perceived for points that such an algorithm applies to.
+            uses_graph: Whether `identity_fn` reads its `gra` argument, the
+                graph of the point's current assignment.
 
         Raises:
             ValueError: If an algorithm named `name` is already registered, or

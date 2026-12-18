@@ -23,7 +23,7 @@ src = "pixi.toml"
 search = 'version = "{current_version}"'
 
 [[file]]
-src = "src/autostorage/__init__.py"
+src = "src/autostorage/_version.py"
 search = '__version__ = "{current_version}"'
 
 [[before_commit]]

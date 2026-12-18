@@ -266,8 +266,7 @@ class IdentityStationaryLink(SQLModel, table=True):
     )
     """Foreign key to the `GraphAssignmentRow` the identity was computed from.
 
-    `None` for an algorithm that doesn't read the graph (or a graph perceived on the
-    fly).
+    `None` for an algorithm that doesn't read the graph.
     """
     algorithm_cache: dict[str, Any] | None = Field(
         default=None, sa_column=_compressed_json_dict_column()
@@ -885,8 +884,8 @@ class GraphAssignmentRow(SQLModel, table=True):
         is_current: Whether this is the point's current assignment; set on flush.
         check: The result of checking the graph against the geometry.
         check_details: The check's findings.
-        protomol_version: The protomol version that perceived the graph, if any.
-        autogeom_version: The autogeom version that perceived the graph, if any.
+        autostorage_version: The autostorage version that read the graph from the
+            geometry, or `None` for a caller assignment.
         created_at: When the assignment was created (a record only, never a rank).
         stationary: The point the graph is assigned to.
         corrects: The assignment this one corrects, if any.
@@ -918,8 +917,7 @@ class GraphAssignmentRow(SQLModel, table=True):
     check_details: dict[str, Any] = Field(
         default_factory=dict, sa_column=_json_dict_column()
     )
-    protomol_version: str | None = None
-    autogeom_version: str | None = None
+    autostorage_version: str | None = None
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
         sa_column=Column(DateTime(timezone=True), nullable=False),

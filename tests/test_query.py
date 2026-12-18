@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import protomol
 import pytest
 from autogeom import Geometry
 from sqlmodel import Session
@@ -15,6 +16,8 @@ from autostorage import (
     CalculationRow,
     Database,
     GeometryRow,
+    GraphAssignmentRow,
+    GraphSource,
     IdentityAlgorithmRow,
     Model,
     ModelHashAlgorithm,
@@ -118,6 +121,22 @@ def test_stationary_points_filters_combine(database: Database) -> None:
         # InChIs are for minima only
         assert select_ids(unidentified_by=rdkit_inchi) == {d.id}
         assert select_ids(level=HF, calc_type="opt", order=0) == {a.id}
+
+
+def test_stationary_points_by_graph_source(database: Database) -> None:
+    """Points are selected by the source of their current assignment."""
+    with database.session() as session:
+        perceived = _add_point(session, order=1)
+        assigned = _add_point(session, shift=0.1, order=1)
+        session.add(
+            GraphAssignmentRow(stationary=assigned, graph=protomol.from_geometry(WATER))
+        )
+        session.commit()
+
+        stmt = query.stationary_points(order=1, graph_source=GraphSource.PERCEIVED)
+        assert session.exec(stmt).all() == [perceived]
+        stmt = query.stationary_points(graph_source=GraphSource.CALLER)
+        assert session.exec(stmt).all() == [assigned]
 
 
 def test_stationary_points_level_is_of_the_finding_calculation(

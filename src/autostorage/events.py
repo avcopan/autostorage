@@ -7,7 +7,7 @@ sessions in the same process.
 
 import warnings
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper, UOWTransaction, aliased
 from sqlmodel import Session, col, select
 
+from ._version import __version__
 from .identity import (
     IdentityAlgorithm,
     IdentityAlgorithmRegistry,
@@ -52,7 +53,7 @@ from .models import (
     stage_hash,
 )
 from .property import PropertyKindRegistry, hessian_property_kind
-from .types import AxisKind, GraphSource
+from .types import AxisKind, GraphCheck, GraphSource
 
 
 class AutostorageSession(Session):
@@ -470,6 +471,7 @@ def resolve_graphs_and_identities_before_flush(
     One listener, so that the steps run in this order: each reads what the one
     before it set (`is_current`).
     """
+    _add_perceived_graph_assignments(session)
     _set_current_graph_assignments(session)
     _verify_graph_assignments(session)
     _add_registry_identities(session)
@@ -758,24 +760,102 @@ def _current_assignment(
     return point.current_graph_assignment
 
 
-def _set_current_graph_assignments(session: Session) -> None:
-    """Make a point's newest caller assignment its current one.
+def _add_perceived_graph_assignments(session: Session) -> None:
+    """Give a point with no assignment one perceived from its geometry.
 
-    The newest is the last added to the session, not the latest timestamp.
+    Runs for new points and points whose geometry or order changed. A failed
+    perception is an assignment with no graph, marked inconsistent; a point whose
+    current assignment is one is perceived again.
+    """
+    assigned = {id(point) for point, _ in _new_assignments(session).values()}
+    for point in _pending(session, StationaryPointRow):
+        if point in session.deleted or id(point) in assigned:
+            continue
+        if point.graph_assignments and not _is_failed_perception(
+            point.current_graph_assignment
+        ):
+            continue
+        if point not in session.new and not _identity_inputs_changed(point):
+            continue
+        geo_row = _resolve_geometry(session, point)
+        if geo_row is not None:
+            session.add(_perception(point, geo_row))
+
+
+def _is_failed_perception(assignment: GraphAssignmentRow | None) -> bool:
+    """Return whether `assignment` is a perception that found no graph."""
+    return (
+        assignment is not None
+        and assignment.source == GraphSource.PERCEIVED
+        and assignment.graph is None
+    )
+
+
+def _perception(point: StationaryPointRow, geo_row: GeometryRow) -> GraphAssignmentRow:
+    """Return the assignment of the graph perceived from `geo_row`."""
+    try:
+        return _assignment_from_geometry(point, from_geometry(geo_row))
+    except _IDENTITY_ERRORS as err:
+        assignment = _assignment_from_geometry(point, None)
+        assignment.check = GraphCheck.INCONSISTENT
+        assignment.check_details = {"perception": _error_text(err)}
+        msg = (
+            f"Skipping graph identities for GeometryRow {geo_row.id}: no "
+            f"graph perceived ({_error_text(err)})."
+        )
+        warnings.warn(msg, IdentityGenerationWarning, stacklevel=2)
+        return assignment
+
+
+def _assignment_from_geometry(
+    point: StationaryPointRow, graph: AnyGraph | None
+) -> GraphAssignmentRow:
+    """Return an assignment of `graph` read from the geometry, with the version."""
+    return GraphAssignmentRow(
+        stationary=point,
+        graph=graph,
+        source=GraphSource.PERCEIVED,
+        autostorage_version=__version__,
+    )
+
+
+def _error_text(err: Exception) -> str:
+    """Return an error as text: its type name and message."""
+    return f"{type(err).__name__}: {err}"
+
+
+def _set_current_graph_assignments(session: Session) -> None:
+    """Set each point's current assignment by the rule.
+
+    A point's newest caller assignment is current: the newest is the last added to
+    the session, not the latest timestamp. Without one, the current one stays, or a
+    perceived one becomes current if the point has none or its current one is a
+    failed perception.
     """
     for point, pending in _new_assignments(session).values():
         callers = [a for a in pending if a.source == GraphSource.CALLER]
-        if not callers:
+        if callers:
+            current = callers[-1]
+        elif point.current_graph_assignment is None or _is_failed_perception(
+            point.current_graph_assignment
+        ):
+            current = pending[-1]
+        else:
             continue
-        current = callers[-1]
         for assignment in (*pending, *point.graph_assignments):
             assignment.is_current = assignment is current
 
 
 def _verify_assignment(
-    session: Session, point: StationaryPointRow, assignment: GraphAssignmentRow
+    session: Session,
+    point: StationaryPointRow,
+    assignment: GraphAssignmentRow,
+    *,
+    geometry_changed: bool = False,
 ) -> None:
     """Check that an assigned graph fits its point's geometry and order.
+
+    For a changed geometry, the error says to store it as a new point instead.
 
     Raises:
         ValueError: If the graph's symbols aren't the geometry's, in order, or the
@@ -790,6 +870,11 @@ def _verify_assignment(
             f"The graph assigned to StationaryPointRow {point.id} has symbols "
             f"{list(gra.symbols)}, but its geometry has {list(geo_row.symbols)}."
         )
+        if geometry_changed:
+            msg += (
+                " A geometry whose atoms aren't its graph's, in order, is another "
+                "point: store it as a new StationaryPointRow instead."
+            )
         raise ValueError(msg)
     if point.order == 0 and _is_reaction(gra):
         msg = (
@@ -814,7 +899,7 @@ def _verify_graph_assignments(session: Session) -> None:
         if isinstance(point, StationaryPointRow) and _identity_inputs_changed(point):
             current = _current_assignment(point, new)
             if current is not None:
-                _verify_assignment(session, point, current)
+                _verify_assignment(session, point, current, geometry_changed=True)
 
 
 def _hessian_order(geo_row: GeometryRow, hess: PropertyValueRow) -> int | None:
@@ -1023,7 +1108,7 @@ def _generate_identity(
     try:
         result = algorithm.identity_fn(geo_row, gra, other_geos or None)
     except _IDENTITY_ERRORS as err:
-        reason = f"{type(err).__name__}: {err}"
+        reason = _error_text(err)
     else:
         if not isinstance(result, IdentityResult):
             result = IdentityResult(result)
@@ -1042,45 +1127,6 @@ def _generate_identity(
     msg = f"Skipping {algorithm.name!r} identity for GeometryRow {geo_row.id}: {reason}"
     warnings.warn(msg, IdentityGenerationWarning, stacklevel=2)
     return None
-
-
-type _GraphGetter = Callable[[], tuple[AnyGraph | None, GraphAssignmentRow | None]]
-"""Returns the graph for the `uses_graph` algorithms (None to skip them), and the
-assignment it came from."""
-
-
-def _graph_getter(
-    ctx: "_IdentityFlushContext", obj: StationaryPointRow, geo_row: GeometryRow
-) -> _GraphGetter:
-    """Return the getter of the graph the `uses_graph` algorithms get for `obj`.
-
-    The current assignment's graph, if any. Otherwise, a minimum's graph is
-    perceived from its geometry (once, warning on failure), and a saddle point
-    skips the graph algorithms.
-    """
-    cached: list[tuple[AnyGraph | None, GraphAssignmentRow | None]] = []
-
-    def _get() -> tuple[AnyGraph | None, GraphAssignmentRow | None]:
-        if cached:
-            return cached[0]
-        current = _current_assignment(obj, ctx.new_assignments)
-        if current is not None:
-            cached.append((current.graph, current))
-        elif obj.order != 0:
-            cached.append((None, None))
-        else:
-            try:
-                cached.append((from_geometry(geo_row), None))
-            except _IDENTITY_ERRORS as err:
-                msg = (
-                    f"Skipping graph identities for GeometryRow {geo_row.id}: no "
-                    f"graph perceived ({type(err).__name__}: {err})."
-                )
-                warnings.warn(msg, IdentityGenerationWarning, stacklevel=4)
-                cached.append((None, None))
-        return cached[0]
-
-    return _get
 
 
 def _kept_identity_keys(
@@ -1132,24 +1178,25 @@ def _attach_identities(
     issued and its identity is skipped. Algorithms that do not apply to
     stationary points of the given order are skipped.
 
-    Only algorithms that read the graph (`uses_graph`) are passed a graph (see
-    `_graph_getter`), and their links record its assignment; the others get
-    `None`. With `graph_only`, only the `uses_graph` algorithms are run, and the
-    other links are kept.
+    Only algorithms that read the graph (`uses_graph`) are passed the current
+    assignment's graph, and their links record the assignment; the others get
+    `None`. Without a graph, the `uses_graph` algorithms are skipped. With
+    `graph_only`, only the `uses_graph` algorithms are run, and the other links are
+    kept.
     """
     geo_row = _resolve_geometry(ctx.session, obj)
     if geo_row is None:
         # Without a geometry there is nothing to compute identities from
         return
 
-    get_graph = _graph_getter(ctx, obj, geo_row)
+    current = _current_assignment(obj, ctx.new_assignments)
+    gra = None if current is None else current.graph
     keys = _kept_identity_keys(ctx, obj)
     for algorithm in ctx.algorithms:
         if not algorithm.applies_to(obj.order):
             continue
         if graph_only and not algorithm.uses_graph:
             continue
-        gra, assignment = get_graph() if algorithm.uses_graph else (None, None)
         if algorithm.uses_graph and gra is None:
             continue
         name = algorithm.name
@@ -1160,13 +1207,15 @@ def _attach_identities(
         if parent_key is not None:
             other_geos = _sibling_geometries(ctx, obj, name, parent_key)
 
-        result = _generate_identity(algorithm, geo_row, gra, other_geos)
+        result = _generate_identity(
+            algorithm, geo_row, gra if algorithm.uses_graph else None, other_geos
+        )
         if result is None:
             continue
 
         value = result.value
         ident = _get_or_create_identity(ctx, name, value)
-        _link_identity(obj, ident, result, assignment)
+        _link_identity(obj, ident, result, current if algorithm.uses_graph else None)
         keys[name] = (name, value)
         if parent_key is not None:
             pending = ctx.pending_siblings.setdefault((parent_key, name), {})
@@ -1266,7 +1315,7 @@ def _generate_model_hash(algorithm: ModelHashAlgorithm, row: ModelRow) -> str | 
     try:
         value = algorithm.hash(row)
     except _MODEL_HASH_ERRORS as err:
-        reason = f"{type(err).__name__}: {err}"
+        reason = _error_text(err)
     else:
         if not value:
             reason = "empty hash value."

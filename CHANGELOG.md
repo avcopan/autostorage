@@ -6,8 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 ### Added
 - The examples are on the documentation site, with their output.
+- `query.stationary_points(graph_source=...)` selects points by the source of their current assignment, e.g. saddle points whose graph is only perceived.
 
 ### Changed
+- **Perceived graph assignments**: a point stored without a graph assignment, at any order, gets one perceived from its geometry on flush (`source=GraphSource.PERCEIVED`, with `autostorage_version`), which becomes current, and its graph identities are computed from it and record it. A saddle point gets a perceived species graph, and so its species' graph identities (it is a conformational saddle point); it used to skip the graph algorithms. A failed perception is a perceived assignment with no graph, marked `GraphCheck.INCONSISTENT` with the error under `check_details["perception"]`, and still warns; when the point's geometry or order changes, it is perceived again, and the new perception becomes current. The minimum's graph perceived on the fly, without an assignment, is gone.
+- A changed geometry keeps the point's current assignment, perceived ones included, so a new geometry whose symbols aren't the old one's, in order, raises a `ValueError` on flush that says to store it as a new stationary point instead.
+- **One provenance version**: `GraphAssignmentRow.autostorage_version` (set on perceptions, `None` for caller assignments) replaces the `protomol_version` and `autogeom_version` columns released in 0.0.29. autostorage pins its own libraries, so its version fixes theirs; external programs (e.g. ORCA) still record their own versions. Databases are rebuilt, not migrated.
 - The flush steps that set the current graph assignments, check them and add identities run in one listener, `resolve_graphs_and_identities_before_flush`, in that order (they were `set_current_graph_assignments_before_flush`, `verify_graph_assignments_before_flush` and `add_registry_identities_before_flush`).
 
 ### Fixed
