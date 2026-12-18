@@ -130,6 +130,9 @@ pre-commit-check = "lefthook run pre-commit --all-files --tag check"  # skips th
 pre-commit-local = "lefthook run pre-commit-local --all-files"
 # Prepare the output files of the examples for a commit, after running ORCA again
 examples-clean = "./scripts/examples-clean.sh"
+# Run examples again with a local ORCA, and prepare their output files for a commit
+# (`pixi run examples-regen [EXAMPLE ...]`, all of them by default)
+examples-regen = "./scripts/examples-regen.py"
 # Build and preview documentation (see great-docs.yml)
 docs-build = "great-docs build"
 docs-preview = { cmd = "great-docs preview", depends-on = ["docs-build"] }
