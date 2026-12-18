@@ -10,11 +10,12 @@ Run them with `session.exec(...)`:
 
 | function | selects |
 |---|---|
-| `stationary_points` | stationary points, by identity, level of theory, calculation type, order, or whether they react |
+| `stationary_points` | stationary points, by identity, level of theory, calculation type, order, the source of their current graph assignment, or whether they react |
 | `calculations` | calculations, by input geometry, level of theory, or type |
 | `property_values` | energies, gradients, Hessians, ..., by kind, geometry, or level of theory |
 | `steps` | reaction steps that involve a stationary point or an identity |
 | `identities` | the identities in the database, such as its species |
+| `graph_assignments` | graph assignments, by check result, source, or whether they were corrected (see [Assigned graphs](04-identities.qmd#assigned-graphs)) |
 | `model_by_hash` | models with a given hash (see [Model hashes](05-model-hashes.qmd)) |
 
 Filters are optional, and several filters combine with AND.

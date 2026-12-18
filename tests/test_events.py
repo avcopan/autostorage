@@ -4,6 +4,7 @@ import itertools
 import tempfile
 import uuid
 from collections.abc import Callable, Generator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from protomol import AnyGraph
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+import autostorage
 from autostorage import (
     IdentityAlgorithmRegistry,
     IdentityGenerationWarning,
@@ -28,6 +30,7 @@ from autostorage import (
     ModelHashProtocol,
     StationaryOrderWarning,
     events,
+    query,
 )
 from autostorage.database import Database
 from autostorage.events import MAX_MODEL_HASH_LENGTH
@@ -64,6 +67,16 @@ KIND_GRAPH_EXCLUDED_COUNT = NON_GRAPH_IDENTITY_COUNT + 3
 `amchi_low_t@0` included)."""
 EXPECTED_IDENTITY_COUNT = KIND_GRAPH_EXCLUDED_COUNT
 NATOMS_THREE = 3
+# Ethanol and dimethyl ether, with the same symbols in the same order
+_C2H6O = ["C", "C", "O", "H", "H", "H", "H", "H", "H"]
+_ETHANOL = protomol.StereoMolGraph(
+    symbols=_C2H6O,
+    bonds=[(0, 1), (1, 2), (0, 3), (0, 4), (0, 5), (1, 6), (1, 7), (2, 8)],
+)
+_DIMETHYL_ETHER = protomol.StereoMolGraph(
+    symbols=_C2H6O,
+    bonds=[(0, 2), (1, 2), (0, 3), (0, 4), (0, 5), (1, 6), (1, 7), (1, 8)],
+)
 NATOMS_TWO = 2
 N_BUILTIN_HASHES = 2  # minimal@1 and exact@1
 
@@ -1289,24 +1302,21 @@ class TestIdentitiesOnGeometryChange:
         self,
         database: Database,
         make_calculation: Callable[[], CalculationRow],
-        make_geometry_methane: Callable[[], GeometryRow],
-        make_geometry_water: Callable[[], GeometryRow],
     ) -> None:
         """Reassigning `geometry` replaces the stationary point's identities."""
         with database.session() as session:
             stp = StationaryPointRow(
-                geometry=make_geometry_water(), calculation=make_calculation()
+                geometry=GeometryRow(**protomol.embed(_ETHANOL).model_dump()),
+                calculation=make_calculation(),
             )
             session.add(stp)
             session.commit()
-            assert "H2O" in {i.value for i in _identities(stp)}
+            ethanol = _identity_for_algorithm(stp, "rdkit_inchi").value
 
-            stp.geometry = make_geometry_methane()
+            stp.geometry = GeometryRow(**protomol.embed(_DIMETHYL_ETHER).model_dump())
             session.commit()
 
-            values = {i.value for i in _identities(stp)}
-            assert "CH4" in values
-            assert "H2O" not in values
+            assert _identity_for_algorithm(stp, "rdkit_inchi").value != ethanol
 
     def test_reassigned_geometry_discards_algorithm_cache(
         self,
@@ -1343,7 +1353,7 @@ class TestOrderRestrictedIdentities:
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
     ) -> None:
-        """A first-order saddle point gets only its formula identity."""
+        """A first-order saddle point gets no InChI or SMILES identities."""
         with database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation(), order=1
@@ -1352,7 +1362,8 @@ class TestOrderRestrictedIdentities:
             session.commit()
 
             names = {i.algorithm.name for i in _identities(stp)}
-            assert names == {"hill_formula"}
+            assert names.isdisjoint({"rdkit_inchi", "rdkit_inchi_conn", "rdkit_smiles"})
+            assert "hill_formula" in names
 
     def test_order_change_regenerates_identities(
         self,
@@ -1360,11 +1371,7 @@ class TestOrderRestrictedIdentities:
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
     ) -> None:
-        """Changing `order` adds or removes the order-restricted identities.
-
-        A minimum's graph is perceived on the fly, not assigned, so the saddle
-        point has no graph and skips the graph identities.
-        """
+        """Changing `order` adds or removes the order-restricted identities."""
         with database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation()
@@ -1376,7 +1383,8 @@ class TestOrderRestrictedIdentities:
             stp.order = 1
             session.commit()
             names = {i.algorithm.name for i in _identities(stp)}
-            assert names == {"hill_formula"}
+            assert "rdkit_inchi" not in names
+            assert "hill_formula" in names
 
             stp.order = 0
             session.commit()
@@ -1542,38 +1550,58 @@ class TestGraphIdentities:
         make_geometry_water: Callable[[], GeometryRow],
         count_perceptions: list[Geometry],
     ) -> None:
-        """A minimum without a graph gets the perceived one, perceived once."""
+        """A minimum without a graph gets a perceived assignment, perceived once."""
         geo = make_geometry_water()
+        expected = protomol.from_geometry(geo)
         with graph_database.session() as session:
             stp = StationaryPointRow(geometry=geo, calculation=make_calculation())
             session.add(stp)
             session.commit()
-
+            stp.geometry = make_geometry_water()
+            session.commit()
+            stp_id = stp.id
+        with graph_database.session() as session:
+            stp = session.get(StationaryPointRow, stp_id)
+            assert stp is not None
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.source == GraphSource.PERCEIVED
+            assert assignment.graph == expected
+            assert assignment.autostorage_version == autostorage.__version__
             value = _identity_for_algorithm(stp, "min_graph@0").value
-            assert value == protomol.canonical_json(protomol.from_geometry(geo))
-            assert _identity_for_algorithm(stp, "atom_count_graph").value == "3"
+            assert value == protomol.canonical_json(assignment.graph)
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.graph_assignment_id == assignment.id
             assert len(count_perceptions) == 1
-            assert _link_for_algorithm(stp, "min_graph@0").graph_assignment_id is None
 
-    def test_order1_without_graph_skips(
+    def test_order1_perceives_species_graph(
         self,
-        graph_database: Database,
+        database: Database,
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
-        count_perceptions: list[Geometry],
     ) -> None:
-        """A saddle point without an assignment gets no graph or graph identities."""
-        with graph_database.session() as session:
-            stp = StationaryPointRow(
+        """A saddle point without an assignment gets its species' graph identities.
+
+        It is a conformational saddle point: its perceived graph is a species graph.
+        """
+        with database.session() as session:
+            minimum = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
+            )
+            saddle = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation(), order=1
             )
-            session.add(stp)
+            session.add_all([minimum, saddle])
             session.commit()
 
-            assert _graph_identity_names(stp) == set()
-            assert {i.algorithm.name for i in _identities(stp)} == {"hill_formula"}
-            assert stp.graph is None
-            assert count_perceptions == []
+            [assignment] = saddle.graph_assignments
+            assert assignment.source == GraphSource.PERCEIVED
+            assert saddle.graph == protomol.from_geometry(saddle.geometry)
+            assert _graph_identity_names(saddle) == _graph_identity_names(minimum)
+            for name in _graph_identity_names(saddle):
+                assert _identity_for_algorithm(saddle, name) is _identity_for_algorithm(
+                    minimum, name
+                )
 
     def test_order1_with_reaction_graph(
         self,
@@ -1859,14 +1887,14 @@ class TestGraphIdentities:
             assert "amchi_low_t@0" not in names
             assert {"hill_formula", "pm_low_t@0"} <= names
 
-    def test_perception_failure_warns(
+    def test_perception_failure_recorded(
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
         make_geometry_water: Callable[[], GeometryRow],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """If no graph can be perceived, the graph identities are skipped."""
+        """A failed perception is an empty, inconsistent assignment; graph IDs skip."""
 
         def _fail(geo: Geometry) -> protomol.StereoMolGraph:  # noqa: ARG001
             msg = "no Lewis structure"
@@ -1883,6 +1911,100 @@ class TestGraphIdentities:
 
             assert _graph_identity_names(stp) == set()
             assert len(_identities(stp)) == NON_GRAPH_IDENTITY_COUNT
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.source == GraphSource.PERCEIVED
+            assert assignment.graph is None
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert "no Lewis structure" in assignment.check_details["perception"]
+
+    def test_failed_perception_is_retried_on_geometry_change(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A new geometry is perceived again; the new perception becomes current."""
+
+        def _fail(geo: Geometry) -> protomol.StereoMolGraph:  # noqa: ARG001
+            msg = "no Lewis structure"
+            raise protomol.GraphError(msg)
+
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
+            )
+            session.add(stp)
+            with monkeypatch.context() as patch:
+                patch.setattr(events, "from_geometry", _fail)
+                with pytest.warns(IdentityGenerationWarning):
+                    session.commit()
+            [failed] = stp.graph_assignments
+
+            geo = make_geometry_water()
+            geo.coordinates = geo.coordinates * 1.01
+            stp.geometry = geo
+            session.commit()
+
+            assert [a.source for a in stp.graph_assignments] == [
+                GraphSource.PERCEIVED,
+                GraphSource.PERCEIVED,
+            ]
+            _, perceived = stp.graph_assignments
+            assert not failed.is_current
+            assert perceived.is_current
+            assert perceived.check == GraphCheck.CONSISTENT
+            assert stp.graph == protomol.from_geometry(geo)
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.graph_assignment_id == perceived.id
+
+    def test_perception_is_checked_consistent(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
+    ) -> None:
+        """A first perception is checked like any assignment, and agrees."""
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
+            )
+            session.add(stp)
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.source == GraphSource.PERCEIVED
+            assert assignment.check == GraphCheck.CONSISTENT
+            assert assignment.check_details == {}
+
+    def test_perception_is_not_corrected(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A perception that disagrees is marked, but never corrected by itself."""
+        changes = protomol.connectivity_changes
+
+        def _missing(gra: protomol.MolGraph, geo: Geometry) -> object:
+            return replace(changes(gra, geo), missing_bonds=((0, 1),))
+
+        monkeypatch.setattr(protomol, "connectivity_changes", _missing)
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
+            )
+            session.add(stp)
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details == {
+                "connectivity": {"missing_bonds": [[0, 1]]}
+            }
 
     def test_graph_survives_new_session(
         self,
@@ -1908,7 +2030,7 @@ class TestGraphIdentities:
             [assignment] = stp.graph_assignments
             assert assignment.is_current
             assert assignment.source == GraphSource.CALLER
-            assert assignment.check == GraphCheck.UNCHECKED
+            assert assignment.check == GraphCheck.CONSISTENT
             assert not assignment.is_forced
             link = _link_for_algorithm(stp, "pm_low_t@0")
             assert link.graph_assignment_id == assignment.id
@@ -1929,11 +2051,12 @@ class TestGraphIdentities:
             )
             session.add(stp)
             session.commit()
-            assert _graph_identity_names(stp) == set()
 
             session.add(GraphAssignmentRow(stationary_id=stp.id, graph=rxn))
             session.commit()
             assert stp.graph == rxn
+            current = [a.source for a in stp.graph_assignments if a.is_current]
+            assert current == [GraphSource.CALLER]
             assert {"pm_low_t@0", "atom_count_graph"} <= {
                 i.algorithm.name for i in _identities(stp)
             }
@@ -1990,7 +2113,7 @@ class TestGraphIdentities:
             stp.geometry = GeometryRow(
                 **geo.relabel_atoms([n - 1, *range(n - 1)]).model_dump()
             )
-            with pytest.raises(ValueError, match="symbols"):
+            with pytest.raises(ValueError, match="as a new StationaryPointRow"):
                 session.flush()
 
     def test_order_change_keeps_graph(
@@ -2035,12 +2158,13 @@ class TestGraphIdentities:
             before = {link.identity.algorithm_name: link for link in stp.identity_links}
             old_graph_id = before["min_graph@0"].identity_id
 
-            new = GraphAssignmentRow(stationary=stp, graph=second)
+            # Forced, so that its graph correction doesn't become current
+            new = GraphAssignmentRow(stationary=stp, graph=second, is_forced=True)
             session.add(new)
             session.commit()
 
             assert stp.graph == second
-            assert [a.is_current for a in stp.graph_assignments] == [False, True]
+            assert [a.is_current for a in stp.graph_assignments] == [False, True, False]
             after = {link.identity.algorithm_name: link for link in stp.identity_links}
             assert set(after) == set(before)
             for name in ("rdkit_inchi", "rdkit_inchi_conn", "rdkit_smiles"):
@@ -2070,11 +2194,574 @@ class TestGraphIdentities:
                 geometry=make_geometry_water(), calculation=make_calculation()
             )
             session.add(GraphAssignmentRow(stationary=stp, graph=first))
-            session.add(GraphAssignmentRow(stationary=stp, graph=second))
+            # Forced, so that its graph correction doesn't become current
+            session.add(
+                GraphAssignmentRow(stationary=stp, graph=second, is_forced=True)
+            )
             session.commit()
 
             assert stp.graph == second
             assert sum(a.is_current for a in stp.graph_assignments) == 1
+
+
+_EPIMER_SMILES = "C[C@H](O)/C=C/C"
+"""`protomol.examples.species()` with its stereocentre (atom 1) inverted."""
+
+
+@pytest.fixture
+def make_epimer_point(
+    make_calculation: Callable[[], CalculationRow],
+) -> Callable[..., StationaryPointRow]:
+    """Create factory for a point whose geometry is the species example's epimer."""
+    geo = protomol.embed(protomol.from_smiles(_EPIMER_SMILES))
+
+    def _make(*, order: int = 0) -> StationaryPointRow:
+        return StationaryPointRow(
+            geometry=GeometryRow(**geo.model_dump()),
+            calculation=make_calculation(),
+            order=order,
+        )
+
+    return _make
+
+
+class TestStereoCorrections:
+    """A stereo site that disagrees with the geometry gets a graph correction."""
+
+    def test_flipped_site_is_corrected(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """The correction becomes current, identities follow it, the original stays."""
+        gra = protomol.examples.species()
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            caller = GraphAssignmentRow(stationary=stp, graph=gra)
+            session.add(caller)
+            session.commit()
+            stp_id, caller_id = stp.id, caller.id
+
+        with graph_database.session() as session:
+            stp = session.get(StationaryPointRow, stp_id)
+            assert stp is not None
+            assert stp.graph == epimer
+            original, correction = stp.graph_assignments
+            assert original.id == caller_id
+            assert not original.is_current
+            assert original.check == GraphCheck.INCONSISTENT
+            assert original.check_details == {"stereo": [1]}
+            assert correction.is_current
+            assert correction.source == GraphSource.CORRECTION
+            assert correction.corrects_id == caller_id
+            assert correction.autostorage_version == autostorage.__version__
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.identity.value == protomol.canonical_json(epimer)
+            assert link.graph_assignment_id == correction.id
+
+    def test_forced_stays_current_over_its_correction(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A forced graph with a flipped site stays current; its correction doesn't."""
+        gra = protomol.examples.species()
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            session.add(GraphAssignmentRow(stationary=stp, graph=gra, is_forced=True))
+            session.commit()
+
+            forced, correction = stp.graph_assignments
+            assert forced.is_current
+            assert forced.check == GraphCheck.INCONSISTENT
+            assert forced.check_details == {"stereo": [1]}
+            assert not correction.is_current
+            assert correction.source == GraphSource.CORRECTION
+            assert correction.corrects_id == forced.id
+            assert correction.graph == epimer
+            # Not current, so never checked
+            assert correction.check == GraphCheck.UNCHECKED
+            assert stp.graph == gra
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.identity.value == protomol.canonical_json(gra)
+
+    def test_later_caller_is_current_over_correction(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A caller assignment added after a correction becomes current."""
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            session.add(
+                GraphAssignmentRow(stationary=stp, graph=protomol.examples.species())
+            )
+            session.commit()
+
+            later = GraphAssignmentRow(stationary=stp, graph=epimer)
+            session.add(later)
+            session.commit()
+
+            assert [a.source for a in stp.graph_assignments] == [
+                GraphSource.CALLER,
+                GraphSource.CORRECTION,
+                GraphSource.CALLER,
+            ]
+            assert stp.current_graph_assignment is later
+            assert later.check == GraphCheck.CONSISTENT
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.graph_assignment_id == later.id
+
+    def test_new_caller_is_current_after_loading_corrects(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A new caller assignment becomes current after `corrects` was loaded."""
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            session.add(
+                GraphAssignmentRow(stationary=stp, graph=protomol.examples.species())
+            )
+            session.commit()
+            original, correction = stp.graph_assignments
+            assert correction.corrects is original
+
+            later = GraphAssignmentRow(stationary=stp, graph=epimer)
+            session.add(later)
+            session.commit()
+
+            assert stp.current_graph_assignment is later
+            assert not correction.is_current
+
+    def test_plain_graph_is_not_corrected(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A graph with no stereo has no sites to re-read."""
+        plain = protomol.without_stereo(protomol.examples.species())
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            session.add(GraphAssignmentRow(stationary=stp, graph=plain))
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.source == GraphSource.CALLER
+            assert stp.graph == plain
+
+    def test_geometry_change_rechecks_current(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+    ) -> None:
+        """A new geometry that flips a site corrects the current assignment."""
+        gra = protomol.examples.species()
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**protomol.embed(gra).model_dump()),
+                calculation=make_calculation(),
+            )
+            caller = GraphAssignmentRow(stationary=stp, graph=gra)
+            session.add(caller)
+            session.commit()
+            assert caller.check == GraphCheck.CONSISTENT
+
+            stp.geometry = GeometryRow(**protomol.embed(epimer).model_dump())
+            session.commit()
+
+            assert caller.check == GraphCheck.INCONSISTENT
+            assert stp.graph == epimer
+            assert stp.current_graph_assignment.corrects_id == caller.id
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.identity.value == protomol.canonical_json(epimer)
+
+
+_ETHANOL_FROM_SMILES = protomol.from_smiles("CCO")
+"""Ethanol; its hydroxyl bond is O2-H8."""
+
+
+@pytest.fixture
+def make_ethanol_point(
+    make_calculation: Callable[[], CalculationRow],
+) -> Callable[..., StationaryPointRow]:
+    """Create factory for an ethanol point with its O-H bond stretched to `ratio`.
+
+    `ratio` is the O-H distance over the covalent-radius sum: a bond is perceived
+    below 1.3, and protomol's check calls it clearly broken beyond 1.4.
+    """
+    geo = protomol.embed(_ETHANOL_FROM_SMILES)
+
+    def _make(
+        ratio: float, *, charge: int = 0, spin: int = 0, order: int = 0
+    ) -> StationaryPointRow:
+        coords = np.array(geo.coordinates)
+        bond = coords[8] - coords[2]
+        radii = geo.covalent_radii[2] + geo.covalent_radii[8]
+        coords[8] = coords[2] + ratio * radii * bond / np.linalg.norm(bond)
+        return StationaryPointRow(
+            geometry=GeometryRow(
+                symbols=geo.symbols, coordinates=coords, charge=charge, spin=spin
+            ),
+            calculation=make_calculation(),
+            order=order,
+        )
+
+    return _make
+
+
+class TestConnectivityCorrections:
+    """A minimum whose graph clearly disagrees in bonds gets a perceived correction."""
+
+    def test_severed_bond_is_corrected(
+        self,
+        graph_database: Database,
+        make_ethanol_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """The perceived correction becomes current, and identities follow it."""
+        with graph_database.session() as session:
+            stp = make_ethanol_point(3.0)
+            caller = GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES)
+            session.add(caller)
+            session.commit()
+            stp_id, caller_id = stp.id, caller.id
+
+        with graph_database.session() as session:
+            stp = session.get(StationaryPointRow, stp_id)
+            assert stp is not None
+            original, correction = stp.graph_assignments
+            assert original.id == caller_id
+            assert not original.is_current
+            assert original.check == GraphCheck.INCONSISTENT
+            assert original.check_details == {
+                "connectivity": {
+                    "missing_bonds": [[2, 8]],
+                    "fragments": [[0, 1, 2, 3, 4, 5, 6, 7], [8]],
+                }
+            }
+            assert correction.is_current
+            assert correction.source == GraphSource.CORRECTION
+            assert correction.corrects_id == caller_id
+            assert correction.check == GraphCheck.CONSISTENT
+            assert correction.autostorage_version == autostorage.__version__
+            perceived = stp.graph
+            assert perceived is not None
+            assert sorted(perceived.bonds) == sorted(
+                set(_ETHANOL_FROM_SMILES.bonds) - {(2, 8)}
+            )
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.identity.value == protomol.canonical_json(perceived)
+            assert link.graph_assignment_id == correction.id
+
+    def test_plain_graph_gets_plain_correction(
+        self,
+        graph_database: Database,
+        make_ethanol_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A graph given without stereo is corrected by a graph without stereo."""
+        plain = protomol.without_stereo(_ETHANOL_FROM_SMILES)
+        with graph_database.session() as session:
+            stp = make_ethanol_point(3.0)
+            session.add(GraphAssignmentRow(stationary=stp, graph=plain))
+            session.commit()
+
+            _, correction = stp.graph_assignments
+            assert correction.is_current
+            assert correction.source == GraphSource.CORRECTION
+            assert stp.graph == protomol.MolGraph(
+                symbols=plain.symbols,
+                bonds=sorted(set(plain.bonds) - {(2, 8)}),
+            )
+
+    def test_forced_graph_gets_perceived_correction(
+        self,
+        graph_database: Database,
+        make_ethanol_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A forced graph with a severed bond is marked and gets a perceived one."""
+        with graph_database.session() as session:
+            stp = make_ethanol_point(3.0)
+            session.add(
+                GraphAssignmentRow(
+                    stationary=stp, graph=_ETHANOL_FROM_SMILES, is_forced=True
+                )
+            )
+            session.commit()
+
+            forced, correction = stp.graph_assignments
+            assert forced.check_details["connectivity"]["missing_bonds"] == [[2, 8]]
+            assert correction.corrects_id == forced.id
+            assert correction.graph is not None
+            assert sorted(correction.graph.bonds) == sorted(
+                set(_ETHANOL_FROM_SMILES.bonds) - {(2, 8)}
+            )
+
+    def test_borderline_bond_is_marked_not_corrected(
+        self,
+        graph_database: Database,
+        make_ethanol_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A bond just past the cutoff marks the graph, which stays current."""
+        with graph_database.session() as session:
+            stp = make_ethanol_point(1.35)
+            session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details == {
+                "connectivity": {
+                    "borderline_missing_bonds": [[2, 8]],
+                    "fragments": [[0, 1, 2, 3, 4, 5, 6, 7], [8]],
+                }
+            }
+
+    def test_charged_split_is_marked_not_corrected(
+        self,
+        graph_database: Database,
+        make_ethanol_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A charged geometry that splits keeps its graph: no place for the charge."""
+        with graph_database.session() as session:
+            stp = make_ethanol_point(3.0, charge=1, spin=1)
+            session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
+            with pytest.warns(IdentityGenerationWarning, match="charge"):
+                session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details["connectivity"]["fragments"] == [
+                [0, 1, 2, 3, 4, 5, 6, 7],
+                [8],
+            ]
+
+    def test_failed_perception_is_marked_not_corrected(
+        self,
+        graph_database: Database,
+        make_ethanol_point: Callable[..., StationaryPointRow],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A geometry that can't be re-perceived keeps its graph, with the error."""
+
+        def _fail(_geo: Geometry) -> protomol.StereoMolGraph:
+            msg = "no Lewis structure"
+            raise protomol.GraphError(msg)
+
+        monkeypatch.setattr(events, "from_geometry", _fail)
+        with graph_database.session() as session:
+            stp = make_ethanol_point(3.0)
+            session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details["connectivity"]["error"] == (
+                "GraphError: no Lewis structure"
+            )
+
+    def test_saddle_point_is_not_compared(
+        self,
+        graph_database: Database,
+        make_ethanol_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A saddle point's species graph is never connectivity-checked."""
+        with graph_database.session() as session:
+            stp = make_ethanol_point(3.0, order=1)
+            session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert "connectivity" not in assignment.check_details
+
+    def test_stereo_correction_yields_to_connectivity(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """Both checks mark the original; only the perceived correction is added."""
+        gra = protomol.examples.species()
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            # The species graph with its O-H bond (atom 2 to its hydrogen) dropped
+            [oh] = [b for b in gra.bonds if 2 in b and gra.symbols[sum(b) - 2] == "H"]
+            broken = protomol.StereoMolGraph(
+                symbols=gra.symbols,
+                bonds=[b for b in gra.bonds if b != oh],
+                atom_stereo=gra.atom_stereo,
+                bond_stereo=gra.bond_stereo,
+            )
+            original = GraphAssignmentRow(stationary=stp, graph=broken)
+            session.add(original)
+            session.commit()
+
+            assert set(original.check_details) == {"connectivity", "stereo"}
+            assert original.check_details["connectivity"]["extra_bonds"] == [list(oh)]
+            assert [a.source for a in stp.graph_assignments] == [
+                GraphSource.CALLER,
+                GraphSource.CORRECTION,
+            ]
+            assert stp.graph == protomol.from_smiles(_EPIMER_SMILES)
+
+
+_H2_LOSS_GRAPH = protomol.ReactionGraph(
+    symbols=["C", "C", "C", "O", "H", "H", "H", "H", "H", "H"],
+    bonds=[
+        (0, 1),
+        (0, 2),
+        (0, 5),
+        (0, 6),
+        (1, 7),
+        (1, 8),
+        (1, 9),
+        (2, 3),
+        (2, 4),
+        (4, 6),
+    ],
+    breaking=[(0, 6), (2, 4)],
+    forming=[(4, 6)],
+)
+"""H2 loss from C0 and C2, which the `ts_point` geometry doesn't fit.
+
+H4 and H6 are not among each other's nearest atoms, and C2-H4 is a full bond.
+"""
+
+
+class TestReactionGraphCheck:
+    """A reaction graph is checked against its saddle point's geometry."""
+
+    def test_consistent_ts_marks_assignment_consistent(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A TS geometry that fits its reaction graph marks it consistent."""
+        geo, rxn = ts_point
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=rxn)
+            session.add(assignment)
+            session.commit()
+
+            assert assignment.check == GraphCheck.CONSISTENT
+            assert assignment.check_details == {}
+            assert stp.graph == rxn
+
+    def test_distant_forming_bond_marks_assignment_inconsistent(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A forming-bond partner not among the nearest atoms is flagged, not raised."""
+        geo, _ = ts_point
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=_H2_LOSS_GRAPH)
+            session.add(assignment)
+            session.commit()
+            assignment_id = assignment.id
+        with graph_database.session() as session:
+            assignment = session.get(GraphAssignmentRow, assignment_id)
+            assert assignment is not None
+            assert assignment.is_current
+            assert assignment.graph == _H2_LOSS_GRAPH
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details == {
+                "reaction": {
+                    "distant_forming_bonds": [[4, 6]],
+                    "unstretched_breaking_bonds": [[2, 4]],
+                }
+            }
+            stmt = query.graph_assignments(check=GraphCheck.INCONSISTENT)
+            assert session.exec(stmt).all() == [assignment]
+
+    def test_geometry_change_rechecks_current_assignment(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A new geometry that severs a breaking bond marks it inconsistent."""
+        geo, rxn = ts_point
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=rxn)
+            session.add(assignment)
+            session.commit()
+            assert assignment.check == GraphCheck.CONSISTENT
+
+            # Pull H6 2 Å further from C2, away from both carbons
+            coords = np.array(geo.coordinates)
+            away = coords[6] - coords[2]
+            coords[6] += 2.0 * away / np.linalg.norm(away)
+            stp.geometry = GeometryRow(
+                **geo.model_dump(exclude={"coordinates"}), coordinates=coords
+            )
+            session.commit()
+
+            assert stp.graph_assignments == [assignment]
+            assert assignment.is_current
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details["reaction"] == {
+                "severed_breaking_bonds": [[0, 6]]
+            }
+
+    def test_caller_with_stereo_correction_is_reaction_checked(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A caller's graph keeps its own reaction findings next to its correction's."""
+        geo, rxn = ts_point
+        # Pull H6 2 Å further from C2, severing the breaking bond C0-H6
+        coords = np.array(geo.coordinates)
+        away = coords[6] - coords[2]
+        coords[6] += 2.0 * away / np.linalg.norm(away)
+        severed = geo.model_copy(update={"coordinates": coords})
+        stereo = protomol.with_parities(
+            protomol.transition_state(protomol.low_t(rxn)), geo
+        )
+        flipped = protomol.enantiomer(stereo)
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**severed.model_dump()),
+                calculation=make_calculation(),
+                order=1,
+            )
+            caller = GraphAssignmentRow(stationary=stp, graph=flipped)
+            session.add(caller)
+            session.commit()
+
+            _, correction = stp.graph_assignments
+            assert correction.is_current
+            assert correction.corrects is caller
+            reaction = {"severed_breaking_bonds": [[0, 6]]}
+            assert caller.check_details == {"stereo": [1], "reaction": reaction}
+            assert correction.check_details == {"reaction": reaction}
 
 
 def _reversed_identity_fn(

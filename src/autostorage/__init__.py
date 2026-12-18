@@ -1,8 +1,7 @@
 """Interface for database storage."""
 
-__version__ = "0.0.29"
-
 from . import domain, events, identity, model_hash, query, types
+from ._version import __version__
 from .database import Database
 from .domain import Calculation, Model
 from .events import (
@@ -116,6 +115,7 @@ __all__ = [
     "TrajectoryAxisRow",
     "TrajectoryRow",
     "ValidationRow",
+    "__version__",
     "amchi_low_t",
     "domain",
     "energy_property_kind",

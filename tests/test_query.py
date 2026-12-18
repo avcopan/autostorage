@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import protomol
 import pytest
 from autogeom import Geometry
 from sqlmodel import Session
@@ -15,6 +16,9 @@ from autostorage import (
     CalculationRow,
     Database,
     GeometryRow,
+    GraphAssignmentRow,
+    GraphCheck,
+    GraphSource,
     IdentityAlgorithmRow,
     Model,
     ModelHashAlgorithm,
@@ -118,6 +122,102 @@ def test_stationary_points_filters_combine(database: Database) -> None:
         # InChIs are for minima only
         assert select_ids(unidentified_by=rdkit_inchi) == {d.id}
         assert select_ids(level=HF, calc_type="opt", order=0) == {a.id}
+
+
+def test_stationary_points_by_graph_source(database: Database) -> None:
+    """Points are selected by the source of their current assignment."""
+    with database.session() as session:
+        perceived = _add_point(session, order=1)
+        assigned = _add_point(session, shift=0.1, order=1)
+        session.add(
+            GraphAssignmentRow(stationary=assigned, graph=protomol.from_geometry(WATER))
+        )
+        session.commit()
+
+        stmt = query.stationary_points(order=1, graph_source=GraphSource.PERCEIVED)
+        assert session.exec(stmt).all() == [perceived]
+        stmt = query.stationary_points(graph_source=GraphSource.CALLER)
+        assert session.exec(stmt).all() == [assigned]
+
+
+def test_stationary_points_by_graph_source_follows_corrections(
+    database: Database,
+) -> None:
+    """A graph correction of a perception counts as perceived, not as the caller's."""
+    gra = protomol.examples.species()
+    species = protomol.embed(gra)
+    epimer = protomol.embed(protomol.from_smiles("C[C@H](O)/C=C/C"))
+
+    def _point(session: Session, geo: Geometry) -> StationaryPointRow:
+        point = StationaryPointRow(
+            geometry=GeometryRow(**geo.model_dump()),
+            calculation=CalculationRow(
+                model=ModelRow.get_or_create(session, HF), calc_type="opt"
+            ),
+        )
+        session.add(point)
+        return point
+
+    with database.session() as session:
+        perceived = _point(session, species)
+        caller = _point(session, epimer)
+        session.add(GraphAssignmentRow(stationary=caller, graph=gra))
+        session.commit()
+        # The new geometry flips the perceived stereocentre: a graph correction
+        perceived.geometry = GeometryRow(
+            **epimer.model_dump(exclude={"coordinates"}),
+            coordinates=epimer.coordinates + 0.1,
+        )
+        session.commit()
+        current = perceived.current_graph_assignment
+        assert current is not None
+        assert current.source == GraphSource.CORRECTION
+
+        def select_ids(source: GraphSource) -> set[Any]:
+            stmt = query.stationary_points(graph_source=source)
+            return {p.id for p in session.exec(stmt)}
+
+        assert select_ids(GraphSource.PERCEIVED) == {perceived.id}
+        assert select_ids(GraphSource.CORRECTION) == {perceived.id, caller.id}
+        assert select_ids(GraphSource.CALLER) == set()
+
+
+def test_graph_assignments_by_check_and_correction(database: Database) -> None:
+    """Assignments are selected by check result, by being corrected, and by source."""
+    gra = protomol.examples.species()
+    epimer = protomol.embed(protomol.from_smiles("C[C@H](O)/C=C/C"))
+    with database.session() as session:
+        assignments = {}
+        for name, shift in (("corrected", 0.0), ("forced", 0.1)):
+            geo = epimer.model_copy(update={"coordinates": epimer.coordinates + shift})
+            point = StationaryPointRow(
+                geometry=GeometryRow(**geo.model_dump()),
+                calculation=CalculationRow(
+                    model=ModelRow.get_or_create(session, HF), calc_type="opt"
+                ),
+            )
+            assignments[name] = GraphAssignmentRow(
+                stationary=point, graph=gra, is_forced=name == "forced"
+            )
+            session.add(assignments[name])
+        session.commit()
+
+        def select_ids(**kwargs: Any) -> set[Any]:  # noqa: ANN401
+            return {a.id for a in session.exec(query.graph_assignments(**kwargs))}
+
+        corrected, forced = assignments["corrected"], assignments["forced"]
+        assert select_ids(check=GraphCheck.INCONSISTENT) == {corrected.id, forced.id}
+        # A forced assignment is corrected too, but its correction isn't current
+        assert select_ids(is_corrected=True) == {corrected.id, forced.id}
+        corrections = {
+            a.corrects_id: a
+            for a in session.exec(
+                query.graph_assignments(source=GraphSource.CORRECTION)
+            )
+        }
+        assert set(corrections) == {corrected.id, forced.id}
+        assert select_ids(check=GraphCheck.CONSISTENT) == {corrections[corrected.id].id}
+        assert select_ids(is_corrected=False) == {a.id for a in corrections.values()}
 
 
 def test_stationary_points_level_is_of_the_finding_calculation(

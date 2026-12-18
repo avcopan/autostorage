@@ -266,8 +266,7 @@ class IdentityStationaryLink(SQLModel, table=True):
     )
     """Foreign key to the `GraphAssignmentRow` the identity was computed from.
 
-    `None` for an algorithm that doesn't read the graph (or a graph perceived on the
-    fly).
+    `None` for an algorithm that doesn't read the graph.
     """
     algorithm_cache: dict[str, Any] | None = Field(
         default=None, sa_column=_compressed_json_dict_column()
@@ -870,10 +869,10 @@ class StationaryPointRow(SQLModel, table=True):
 class GraphAssignmentRow(SQLModel, table=True):
     """A graph assigned to a stationary point: a record of what was claimed.
 
-    The graph is index-aligned with the point's geometry. An assignment is never
-    edited; a correction is a new assignment. Add one like any other row: on flush,
-    a new caller assignment becomes the point's current one, and the point's graph
-    identities are recomputed from it.
+    The graph is index-aligned with the point's geometry. Its claim is never
+    edited; a graph correction is a new assignment. Add one like any other row: on
+    flush, a new caller assignment becomes the point's current one, and the point's
+    graph identities are recomputed from it.
 
     Attributes:
         id: Primary key.
@@ -881,12 +880,12 @@ class GraphAssignmentRow(SQLModel, table=True):
         graph: The protomol graph, or `None` for a failed perception.
         source: Where the graph came from.
         corrects_id: Foreign key to the assignment this one corrects, if any.
-        is_forced: Whether the assignment is never superseded by a correction.
+        is_forced: Whether the assignment is never superseded by a graph correction.
         is_current: Whether this is the point's current assignment; set on flush.
         check: The result of checking the graph against the geometry.
         check_details: The check's findings.
-        protomol_version: The protomol version that perceived the graph, if any.
-        autogeom_version: The autogeom version that perceived the graph, if any.
+        autostorage_version: The autostorage version that read the graph from the
+            geometry, or `None` for a caller assignment.
         created_at: When the assignment was created (a record only, never a rank).
         stationary: The point the graph is assigned to.
         corrects: The assignment this one corrects, if any.
@@ -918,8 +917,7 @@ class GraphAssignmentRow(SQLModel, table=True):
     check_details: dict[str, Any] = Field(
         default_factory=dict, sa_column=_json_dict_column()
     )
-    protomol_version: str | None = None
-    autogeom_version: str | None = None
+    autostorage_version: str | None = None
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
         sa_column=Column(DateTime(timezone=True), nullable=False),
@@ -929,10 +927,13 @@ class GraphAssignmentRow(SQLModel, table=True):
         back_populates="graph_assignments",
         sa_relationship_kwargs={"foreign_keys": "[GraphAssignmentRow.stationary_id]"},
     )
+    # post_update keeps the flush from ordering this table row by row, which could
+    # insert a new current assignment before clearing the old one's `is_current`
     corrects: "GraphAssignmentRow" = Relationship(
         sa_relationship_kwargs={
             "foreign_keys": "[GraphAssignmentRow.corrects_id]",
             "remote_side": "[GraphAssignmentRow.id]",
+            "post_update": True,
         }
     )
 

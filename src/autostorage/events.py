@@ -7,20 +7,29 @@ sessions in the same process.
 
 import warnings
 from collections import Counter
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from typing import Any
 
 import numpy as np
 import pint
+import protomol
 from amchi import AmchiError
 from autogeom import GeometryConversionError, ureg
 from autogeom.vib import PESPoint, stationary_point_order, vibrational_analysis
-from protomol import AnyGraph, from_geometry
+from protomol import (
+    AnyGraph,
+    MolGraph,
+    StereoMolGraph,
+    StereoReactionGraph,
+    from_geometry,
+)
 from sqlalchemy import event, inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper, UOWTransaction, aliased
 from sqlmodel import Session, col, select
 
+from ._version import __version__
 from .identity import (
     IdentityAlgorithm,
     IdentityAlgorithmRegistry,
@@ -52,7 +61,7 @@ from .models import (
     stage_hash,
 )
 from .property import PropertyKindRegistry, hessian_property_kind
-from .types import AxisKind, GraphSource
+from .types import AxisKind, GraphCheck, GraphSource
 
 
 class AutostorageSession(Session):
@@ -88,22 +97,6 @@ _MODEL_HASH_ERRORS = (TypeError, ValueError, NotImplementedError)
 
 # Model hash values must be shorter than this (portable as an indexed VARCHAR).
 MAX_MODEL_HASH_LENGTH = 255
-
-
-def _ordered_algorithms() -> Iterator[IdentityAlgorithm]:
-    """Yield registered algorithms (and their parents) with parents first."""
-    seen: set[str] = set()
-
-    def _visit(alg: IdentityAlgorithm) -> Iterator[IdentityAlgorithm]:
-        if alg.name in seen:
-            return
-        if alg.parent is not None:
-            yield from _visit(alg.parent)
-        seen.add(alg.name)
-        yield alg
-
-    for alg in IdentityAlgorithmRegistry.algorithms:
-        yield from _visit(alg)
 
 
 def create_identity_algorithms(session: Session) -> None:
@@ -227,6 +220,350 @@ def verify_step_no_barrierless_self_reaction(
         raise ValueError(msg)
 
 
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_stage_points_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Verify that each new or changed stage has a point, and a TS stage just one.
+
+    A TS stage holds exactly one point, with count 1.
+    """
+    for stage in _changed_stages(session):
+        links = _live_stage_links(session, stage)
+        if not links:
+            msg = f"StageRow {stage.id} has no stationary points."
+            raise ValueError(msg)
+        if stage.is_ts and (len(links) != 1 or links[0].count != 1):
+            counts = [link.count for link in links]
+            msg = (
+                f"TS StageRow {stage.id} must hold exactly one stationary point "
+                f"with count 1, but has counts {counts}."
+            )
+            raise ValueError(msg)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def set_stage_hash_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Set `hash` on new or changed stages; its unique index rejects duplicates.
+
+    Runs before the flush, since a stage's links are separate rows that a mapper
+    "before_insert" hook can't see.
+    """
+    for stage in _changed_stages(session):
+        links = _live_stage_links(session, stage)
+        pairs = [(link.point_id, link.count) for link in links]
+        stage.hash = stage_hash(pairs, is_ts=stage.is_ts)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_step_balance_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Verify that a step's stages have the same elements and total charge.
+
+    Runs for new or changed steps, and the steps of changed stages. Elements and
+    charges are summed over each stage's points, times their counts. Spin is not
+    checked, since steps may be spin-forbidden.
+    """
+    steps = {id(step): step for step in _pending(session, StepRow)}
+    for stage in _changed_stages(session):
+        steps.update((id(step), step) for step in stage.steps)
+
+    for step in steps.values():
+        if step in session.deleted:
+            continue
+        stages = {
+            which: _step_stage(session, step, which) for which in ("1", "2", "_ts")
+        }
+        compositions = {
+            which: _stage_composition(session, stage)
+            for which, stage in stages.items()
+            if stage is not None
+        }
+        reference = compositions.get("1")
+        if reference is None:
+            continue
+        for which in ("2", "_ts"):
+            other = compositions.get(which)
+            if other is not None and other != reference:
+                diff = _composition_difference(reference, other)
+                msg = (
+                    f"StepRow {step.id} is unbalanced: stage{which} differs from "
+                    f"stage1 by {diff}."
+                )
+                raise ValueError(msg)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_property_values_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Convert property values to their kind's native units and dtype, and validate.
+
+    A `pint.Quantity` is converted to the kind's units; other values are assumed
+    to be in those units already.
+    """
+    for obj in _pending(session, PropertyValueRow):
+        name = _property_kind_name(obj)
+        geo_row = _resolve_geometry(session, obj)
+        if name is None or geo_row is None:
+            # Missing foreign keys are rejected by the database
+            continue
+
+        prop_kind = PropertyKindRegistry.get(name)
+        where = (
+            f"Property {name!r} for GeometryRow {geo_row.id} and "
+            f"CalculationRow {obj.calculation_id}"
+        )
+        try:
+            value = prop_kind.to_native(obj.value)
+        except ValueError as err:
+            msg = f"{where}: {err}"
+            raise ValueError(msg) from err
+        if not prop_kind.validation_fn(value, geo_row):
+            msg = f"{where} does not match the expected shape."
+            raise ValueError(msg)
+        obj.value = value
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_valid_stationary_has_hessian(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Verify that stationary points marked as validated have a Hessian."""
+    for obj in _pending(session, StationaryPointRow):
+        if not obj.is_validated:
+            continue
+
+        geo_row = _resolve_geometry(session, obj)
+        if geo_row is not None and not _hessians(session, geo_row):
+            msg = (
+                "StationaryPointRow cannot be marked as validated without a "
+                f"Hessian attached to its geometry (geometry_id={geo_row.id})"
+            )
+            raise ValueError(msg)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def validate_stationary_order_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Set `is_validated` from whether the Hessians have the stationary point's order.
+
+    Runs for new or modified stationary points, and for those whose geometry gains,
+    changes, or loses a Hessian. A point is validated if every Hessian of its geometry
+    has `order` negative eigenvalues (`autogeom.vib.stationary_point_order`);
+    otherwise it is not, with a `StationaryOrderWarning`. Pseudo stationary points are
+    skipped.
+    """
+    pending = _pending(session, StationaryPointRow)
+    points = {id(stp): stp for stp in pending}
+    for obj in (*session.new, *session.dirty, *session.deleted):
+        if _is_hessian(obj) and (geo_row := _resolve_geometry(session, obj)):
+            points.update({id(stp): stp for stp in geo_row.stationary_points})
+
+    for stp in points.values():
+        geo_row = _resolve_geometry(session, stp)
+        if stp.is_pseudo or geo_row is None or stp in session.deleted:
+            continue
+        hessians = _hessians(session, geo_row)
+        if not hessians:
+            # A pending point marked as validated is rejected by
+            # `verify_valid_stationary_has_hessian`
+            if stp not in pending:
+                stp.is_validated = False
+            continue
+        orders = [_hessian_order(geo_row, hess) for hess in hessians]
+        stp.is_validated = all(order == stp.order for order in orders)
+        if not stp.is_validated:
+            msg = (
+                f"StationaryPointRow {stp.id} has order {stp.order}, but the "
+                f"Hessians of GeometryRow {geo_row.id} have orders {orders}; "
+                "it is not validated."
+            )
+            warnings.warn(msg, StationaryOrderWarning, stacklevel=2)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_trajectory_geometry_ndim(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Ensure each linked geometry's index length matches its trajectory's ndim.
+
+    A trajectory without an ndim adopts the index length of its first link.
+    This runs before the flush (rather than in a mapper-level "before_insert"
+    hook) so that the inferred `TrajectoryRow.ndim` is persisted too.
+    """
+    for link in _pending(session, GeometryTrajectoryLink):
+        traj = _resolve_trajectory(session, link)
+        if traj is None:
+            continue
+
+        index_len = None if link.index is None else len(link.index)
+        if index_len is None:
+            if traj.ndim is not None:
+                msg = f"Geometry index is missing but trajectory ndim is {traj.ndim}"
+                raise ValueError(msg)
+        elif traj.ndim is None:
+            traj.ndim = index_len
+        elif index_len != traj.ndim:
+            msg = (
+                f"Geometry index length {index_len} does not match "
+                f"trajectory ndim {traj.ndim}"
+            )
+            raise ValueError(msg)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def fill_trajectory_axis_values(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Validate trajectory axes, and fill in the values of their geometries.
+
+    Missing values of measurable axes (distances, angles, dihedrals) are measured
+    from each geometry, and `pint.Quantity` values are converted to the axis's
+    units. Adding an axis to a trajectory fills in the values of its existing
+    geometries. Registered after `verify_trajectory_geometry_ndim`, so that the
+    inferred ndim is available.
+    """
+    # Rows aren't hashable, so they are keyed by `id()`
+    axes_by_traj: dict[int, dict[int, TrajectoryAxisRow]] = {}
+
+    def _axes(traj: TrajectoryRow) -> dict[int, TrajectoryAxisRow]:
+        key = id(traj)
+        if key not in axes_by_traj:
+            axes_by_traj[key] = {axis.axis: axis for axis in traj.axes}
+        return axes_by_traj[key]
+
+    links = {id(link): link for link in _pending(session, GeometryTrajectoryLink)}
+    for axis in _pending(session, TrajectoryAxisRow):
+        traj = _resolve_trajectory(session, axis)
+        _check_axis(axis, traj)
+        if traj is not None:
+            # Include axes linked only by foreign key
+            _axes(traj)[axis.axis] = axis
+            links.update((id(link), link) for link in traj.geometry_links)
+
+    for link in links.values():
+        traj = _resolve_trajectory(session, link)
+        if traj is not None:
+            _fill_link_values(session, link, traj, _axes(traj))
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def resolve_graphs_and_identities_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Set each point's current graph assignment, check it, then add identities.
+
+    One listener, so that the steps run in this order: each reads what the one
+    before it set (`is_current`).
+    """
+    _add_perceived_graph_assignments(session)
+    _set_current_graph_assignments(session)
+    _verify_graph_assignments(session)
+    _check_graph_assignments(session)
+    _check_reaction_graphs(session)
+    _add_registry_identities(session)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_identity_atom_maps_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Check that a new or changed link's `atom_map` permutes its point's atoms.
+
+    Raises:
+        ValueError: If an `atom_map` isn't a permutation of the point geometry's
+            atom indices.
+    """
+    for link in _pending(session, IdentityStationaryLink):
+        if link.atom_map is None:
+            continue
+        if link not in session.new and not _has_changes(link, "atom_map"):
+            continue
+        point = _resolve_point(session, link)
+        if point is None:
+            continue
+        geo_row = _resolve_geometry(session, point)
+        if geo_row is None or _is_permutation(link.atom_map, geo_row.atom_count):
+            continue
+        algorithm_name = _link_algorithm_name(session, link)
+        msg = (
+            f"atom_map {link.atom_map} of the {algorithm_name!r} identity of "
+            f"StationaryPointRow {point.id} is not a permutation of its "
+            f"{geo_row.atom_count} atoms."
+        )
+        raise ValueError(msg)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
+def add_model_hashes_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Attach registry model hashes to new models.
+
+    Generates and attaches a `ModelHashRow` for every registered algorithm that
+    applies to the model's program (e.g. `minimal@1`, `exact@1`). Hashes of
+    persisted models are regenerated if their program, method, basis or
+    keywords change.
+    """
+    new = [obj for obj in session.new if isinstance(obj, ModelRow)]
+    changed = [
+        obj
+        for obj in session.dirty
+        if isinstance(obj, ModelRow) and _model_hash_inputs_changed(obj)
+    ]
+    if not new and not changed:
+        return
+
+    ctx = _ModelHashFlushContext(session=session)
+    for row in changed:
+        row.hash_links.clear()
+    for row in new + changed:
+        _attach_model_hashes(ctx, row)
+
+
+def _ordered_algorithms() -> Iterator[IdentityAlgorithm]:
+    """Yield registered algorithms (and their parents) with parents first."""
+    seen: set[str] = set()
+
+    def _visit(alg: IdentityAlgorithm) -> Iterator[IdentityAlgorithm]:
+        if alg.name in seen:
+            return
+        if alg.parent is not None:
+            yield from _visit(alg.parent)
+        seen.add(alg.name)
+        yield alg
+
+    for alg in IdentityAlgorithmRegistry.algorithms:
+        yield from _visit(alg)
+
+
 def _pending[T](session: Session, cls: type[T]) -> list[T]:
     """Return new and modified objects of type `cls` in `session`.
 
@@ -323,47 +660,6 @@ def _changed_stages(session: Session) -> list[StageRow]:
     return list(stages.values())
 
 
-@event.listens_for(AutostorageSession, "before_flush")
-def verify_stage_points_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Verify that each new or changed stage has a point, and a TS stage just one.
-
-    A TS stage holds exactly one point, with count 1.
-    """
-    for stage in _changed_stages(session):
-        links = _live_stage_links(session, stage)
-        if not links:
-            msg = f"StageRow {stage.id} has no stationary points."
-            raise ValueError(msg)
-        if stage.is_ts and (len(links) != 1 or links[0].count != 1):
-            counts = [link.count for link in links]
-            msg = (
-                f"TS StageRow {stage.id} must hold exactly one stationary point "
-                f"with count 1, but has counts {counts}."
-            )
-            raise ValueError(msg)
-
-
-@event.listens_for(AutostorageSession, "before_flush")
-def set_stage_hash_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Set `hash` on new or changed stages; its unique index rejects duplicates.
-
-    Runs before the flush, since a stage's links are separate rows that a mapper
-    "before_insert" hook can't see.
-    """
-    for stage in _changed_stages(session):
-        links = _live_stage_links(session, stage)
-        pairs = [(link.point_id, link.count) for link in links]
-        stage.hash = stage_hash(pairs, is_ts=stage.is_ts)
-
-
 def _step_stage(session: Session, step: StepRow, which: str) -> StageRow | None:
     """Return `step.stage<which>`, via its relationship or foreign key."""
     stage = getattr(step, f"stage{which}")
@@ -406,47 +702,6 @@ def _composition_difference(
     return ", ".join(f"{key}: {diff:+d}" for key, diff in diffs.items() if diff)
 
 
-@event.listens_for(AutostorageSession, "before_flush")
-def verify_step_balance_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Verify that a step's stages have the same elements and total charge.
-
-    Runs for new or changed steps, and the steps of changed stages. Elements and
-    charges are summed over each stage's points, times their counts. Spin is not
-    checked, since steps may be spin-forbidden.
-    """
-    steps = {id(step): step for step in _pending(session, StepRow)}
-    for stage in _changed_stages(session):
-        steps.update((id(step), step) for step in stage.steps)
-
-    for step in steps.values():
-        if step in session.deleted:
-            continue
-        stages = {
-            which: _step_stage(session, step, which) for which in ("1", "2", "_ts")
-        }
-        compositions = {
-            which: _stage_composition(session, stage)
-            for which, stage in stages.items()
-            if stage is not None
-        }
-        reference = compositions.get("1")
-        if reference is None:
-            continue
-        for which in ("2", "_ts"):
-            other = compositions.get(which)
-            if other is not None and other != reference:
-                diff = _composition_difference(reference, other)
-                msg = (
-                    f"StepRow {step.id} is unbalanced: stage{which} differs from "
-                    f"stage1 by {diff}."
-                )
-                raise ValueError(msg)
-
-
 def _property_kind_name(obj: PropertyValueRow) -> str | None:
     """Return the property kind name of `obj`, preferring the relationship.
 
@@ -469,40 +724,6 @@ def _resolve_geometry(
     return None
 
 
-@event.listens_for(AutostorageSession, "before_flush")
-def verify_property_values_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Convert property values to their kind's native units and dtype, and validate.
-
-    A `pint.Quantity` is converted to the kind's units; other values are assumed
-    to be in those units already.
-    """
-    for obj in _pending(session, PropertyValueRow):
-        name = _property_kind_name(obj)
-        geo_row = _resolve_geometry(session, obj)
-        if name is None or geo_row is None:
-            # Missing foreign keys are rejected by the database
-            continue
-
-        prop_kind = PropertyKindRegistry.get(name)
-        where = (
-            f"Property {name!r} for GeometryRow {geo_row.id} and "
-            f"CalculationRow {obj.calculation_id}"
-        )
-        try:
-            value = prop_kind.to_native(obj.value)
-        except ValueError as err:
-            msg = f"{where}: {err}"
-            raise ValueError(msg) from err
-        if not prop_kind.validation_fn(value, geo_row):
-            msg = f"{where} does not match the expected shape."
-            raise ValueError(msg)
-        obj.value = value
-
-
 def _is_hessian(obj: object) -> bool:
     return (
         isinstance(obj, PropertyValueRow)
@@ -521,26 +742,6 @@ def _hessians(session: Session, geo_row: GeometryRow) -> list[PropertyValueRow]:
     # Pending rows are usually in `geo_row.properties` too, so deduplicate by identity
     unique = {id(p): p for p in (*geo_row.properties, *pending)}
     return [p for p in unique.values() if _is_hessian(p) and p not in session.deleted]
-
-
-@event.listens_for(AutostorageSession, "before_flush")
-def verify_valid_stationary_has_hessian(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Verify that stationary points marked as validated have a Hessian."""
-    for obj in _pending(session, StationaryPointRow):
-        if not obj.is_validated:
-            continue
-
-        geo_row = _resolve_geometry(session, obj)
-        if geo_row is not None and not _hessians(session, geo_row):
-            msg = (
-                "StationaryPointRow cannot be marked as validated without a "
-                f"Hessian attached to its geometry (geometry_id={geo_row.id})"
-            )
-            raise ValueError(msg)
 
 
 type _NewAssignments = dict[int, tuple[StationaryPointRow, list[GraphAssignmentRow]]]
@@ -569,31 +770,126 @@ def _current_assignment(
     return point.current_graph_assignment
 
 
-# Must stay above the listeners that read `is_current` (verify_graph_assignments,
-# add_registry_identities): SQLAlchemy runs them in the order they are registered.
-@event.listens_for(AutostorageSession, "before_flush")
-def set_current_graph_assignments_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Make a point's newest caller assignment its current one.
+def _add_perceived_graph_assignments(session: Session) -> None:
+    """Give a point with no assignment one perceived from its geometry.
 
-    The newest is the last added to the session, not the latest timestamp.
+    Runs for new points and points whose geometry or order changed. A failed
+    perception is an assignment with no graph, marked inconsistent; a point whose
+    current assignment is one is perceived again.
+    """
+    assigned = {id(point) for point, _ in _new_assignments(session).values()}
+    for point in _pending(session, StationaryPointRow):
+        if point in session.deleted or id(point) in assigned:
+            continue
+        if point.graph_assignments and not _is_failed_perception(
+            point.current_graph_assignment
+        ):
+            continue
+        if point not in session.new and not _identity_inputs_changed(point):
+            continue
+        geo_row = _resolve_geometry(session, point)
+        if geo_row is not None:
+            session.add(_perception(point, geo_row))
+
+
+def _is_failed_perception(assignment: GraphAssignmentRow | None) -> bool:
+    """Return whether `assignment` is a perception that found no graph."""
+    return (
+        assignment is not None
+        and assignment.source == GraphSource.PERCEIVED
+        and assignment.graph is None
+    )
+
+
+def _perception(point: StationaryPointRow, geo_row: GeometryRow) -> GraphAssignmentRow:
+    """Return the assignment of the graph perceived from `geo_row`."""
+    try:
+        return _assignment_from_geometry(point, from_geometry(geo_row))
+    except _IDENTITY_ERRORS as err:
+        assignment = _assignment_from_geometry(point, None)
+        assignment.check = GraphCheck.INCONSISTENT
+        assignment.check_details = {"perception": _error_text(err)}
+        msg = (
+            f"Skipping graph identities for GeometryRow {geo_row.id}: no "
+            f"graph perceived ({_error_text(err)})."
+        )
+        warnings.warn(msg, IdentityGenerationWarning, stacklevel=2)
+        return assignment
+
+
+def _assignment_from_geometry(
+    point: StationaryPointRow,
+    graph: AnyGraph | None,
+    corrects: GraphAssignmentRow | None = None,
+) -> GraphAssignmentRow:
+    """Return an assignment of `graph` read from the geometry, with the version.
+
+    It is a perception, or a graph correction if it `corrects` another.
+    """
+    source = GraphSource.PERCEIVED if corrects is None else GraphSource.CORRECTION
+    return GraphAssignmentRow(
+        stationary=point,
+        graph=graph,
+        source=source,
+        corrects=corrects,
+        autostorage_version=__version__,
+    )
+
+
+def _error_text(err: Exception) -> str:
+    """Return an error as text: its type name and message."""
+    return f"{type(err).__name__}: {err}"
+
+
+def _set_current_graph_assignments(session: Session) -> None:
+    """Set each point's current assignment by the rule.
+
+    A point's newest caller assignment is current: the newest is the last added to
+    the session, not the latest timestamp. Without one, the current one stays, or a
+    perceived one becomes current if the point has none or its current one is a
+    failed perception. A graph correction of the current assignment then
+    supersedes it, unless that one is forced.
     """
     for point, pending in _new_assignments(session).values():
         callers = [a for a in pending if a.source == GraphSource.CALLER]
-        if not callers:
-            continue
-        current = callers[-1]
+        if callers:
+            current = callers[-1]
+        elif point.current_graph_assignment is None or _is_failed_perception(
+            point.current_graph_assignment
+        ):
+            current = pending[-1]
+        else:
+            current = point.current_graph_assignment
+            if _correction_of(current, pending) is None:
+                continue
+        superseding = _correction_of(current, pending)
+        while superseding is not None:
+            current = superseding
+            superseding = _correction_of(current, pending)
         for assignment in (*pending, *point.graph_assignments):
             assignment.is_current = assignment is current
 
 
+def _correction_of(
+    assignment: GraphAssignmentRow, pending: Sequence[GraphAssignmentRow]
+) -> GraphAssignmentRow | None:
+    """Return the last pending graph correction that supersedes `assignment`, if any."""
+    if assignment.is_forced:
+        return None
+    corrections = [a for a in pending if a.corrects is assignment]
+    return corrections[-1] if corrections else None
+
+
 def _verify_assignment(
-    session: Session, point: StationaryPointRow, assignment: GraphAssignmentRow
+    session: Session,
+    point: StationaryPointRow,
+    assignment: GraphAssignmentRow,
+    *,
+    geometry_changed: bool = False,
 ) -> None:
     """Check that an assigned graph fits its point's geometry and order.
+
+    For a changed geometry, the error says to store it as a new point instead.
 
     Raises:
         ValueError: If the graph's symbols aren't the geometry's, in order, or the
@@ -608,6 +904,11 @@ def _verify_assignment(
             f"The graph assigned to StationaryPointRow {point.id} has symbols "
             f"{list(gra.symbols)}, but its geometry has {list(geo_row.symbols)}."
         )
+        if geometry_changed:
+            msg += (
+                " A geometry whose atoms aren't its graph's, in order, is another "
+                "point: store it as a new StationaryPointRow instead."
+            )
         raise ValueError(msg)
     if point.order == 0 and _is_reaction(gra):
         msg = (
@@ -617,12 +918,7 @@ def _verify_assignment(
         raise ValueError(msg)
 
 
-@event.listens_for(AutostorageSession, "before_flush")
-def verify_graph_assignments_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
+def _verify_graph_assignments(session: Session) -> None:
     """Check new assignments, and the current one of a point whose inputs changed.
 
     Raises:
@@ -637,49 +933,190 @@ def verify_graph_assignments_before_flush(
         if isinstance(point, StationaryPointRow) and _identity_inputs_changed(point):
             current = _current_assignment(point, new)
             if current is not None:
-                _verify_assignment(session, point, current)
+                _verify_assignment(session, point, current, geometry_changed=True)
 
 
-@event.listens_for(AutostorageSession, "before_flush")
-def validate_stationary_order_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Set `is_validated` from whether the Hessians have the stationary point's order.
+def _check_graph_assignments(session: Session) -> None:
+    """Check current assignments against their geometry, and add graph corrections.
 
-    Runs for new or modified stationary points, and for those whose geometry gains,
-    changes, or loses a Hessian. A point is validated if every Hessian of its geometry
-    has `order` negative eigenvalues (`autogeom.vib.stationary_point_order`);
-    otherwise it is not, with a `StationaryOrderWarning`. Pseudo stationary points are
-    skipped.
+    Checks the current assignment of each point given a new one, or whose geometry
+    or order changed: connectivity, then stereo (whose graph correction yields to a
+    connectivity one). A graph correction becomes current by the rule, and is then
+    checked in turn. One read from the geometry in this flush (a new perception or
+    graph correction) isn't corrected, so a check can't loop.
     """
-    pending = _pending(session, StationaryPointRow)
-    points = {id(stp): stp for stp in pending}
-    for obj in (*session.new, *session.dirty, *session.deleted):
-        if _is_hessian(obj) and (geo_row := _resolve_geometry(session, obj)):
-            points.update({id(stp): stp for stp in geo_row.stationary_points})
-
-    for stp in points.values():
-        geo_row = _resolve_geometry(session, stp)
-        if stp.is_pseudo or geo_row is None or stp in session.deleted:
-            continue
-        hessians = _hessians(session, geo_row)
-        if not hessians:
-            # A pending point marked as validated is rejected by
-            # `verify_valid_stationary_has_hessian`
-            if stp not in pending:
-                stp.is_validated = False
-            continue
-        orders = [_hessian_order(geo_row, hess) for hess in hessians]
-        stp.is_validated = all(order == stp.order for order in orders)
-        if not stp.is_validated:
-            msg = (
-                f"StationaryPointRow {stp.id} has order {stp.order}, but the "
-                f"Hessians of GeometryRow {geo_row.id} have orders {orders}; "
-                "it is not validated."
+    checked: set[int] = set()
+    read_now = {
+        id(a)
+        for _, pending in _new_assignments(session).values()
+        for a in pending
+        if a.source != GraphSource.CALLER
+    }
+    while True:
+        added = False
+        for point, current in _assignments_to_check(session):
+            if id(current) in checked:
+                continue
+            checked.add(id(current))
+            geo_row = _resolve_geometry(session, point)
+            if current.graph is None or geo_row is None:
+                continue
+            current.check = GraphCheck.UNCHECKED
+            current.check_details = {}
+            # Connectivity first: its graph correction carries measured parities
+            add_correction = id(current) not in read_now
+            correction = _check_connectivity(
+                point, current, geo_row, add_correction=add_correction
             )
-            warnings.warn(msg, StationaryOrderWarning, stacklevel=2)
+            stereo = _check_stereo(
+                point,
+                current,
+                geo_row,
+                add_correction=add_correction and correction is None,
+            )
+            correction = correction or stereo
+            if correction is not None:
+                session.add(correction)
+                read_now.add(id(correction))
+                added = True
+        if not added:
+            return
+        _set_current_graph_assignments(session)
+
+
+def _assignments_to_check(
+    session: Session,
+) -> list[tuple[StationaryPointRow, GraphAssignmentRow]]:
+    """Return the current assignments to check, with their points."""
+    new = _new_assignments(session)
+    found: dict[int, tuple[StationaryPointRow, GraphAssignmentRow]] = {}
+    for point, pending in new.values():
+        current = next((a for a in pending if a.is_current), None)
+        if current is not None:
+            found[id(point)] = (point, current)
+    for point in session.dirty:
+        if isinstance(point, StationaryPointRow) and _identity_inputs_changed(point):
+            current = _current_assignment(point, new)
+            if current is not None:
+                found.setdefault(id(point), (point, current))
+    return list(found.values())
+
+
+def _record_check(
+    assignment: GraphAssignmentRow,
+    name: str,
+    findings: Sequence[Any] | Mapping[str, Any],
+) -> None:
+    """Record one check's findings under `name`: any finding makes it inconsistent.
+
+    The key is added only for findings, which list only non-empty fields. An
+    assignment passes when every check that ran on it found nothing.
+    """
+    if findings:
+        assignment.check = GraphCheck.INCONSISTENT
+        assignment.check_details = {**assignment.check_details, name: findings}
+    elif assignment.check == GraphCheck.UNCHECKED:
+        assignment.check = GraphCheck.CONSISTENT
+
+
+def _check_connectivity(
+    point: StationaryPointRow,
+    assignment: GraphAssignmentRow,
+    geo_row: GeometryRow,
+    *,
+    add_correction: bool = True,
+) -> GraphAssignmentRow | None:
+    """Compare a minimum's bonds with its geometry's; return a graph correction.
+
+    A saddle point isn't compared. A borderline difference is marked, but not
+    corrected, as is any when `add_correction` is false, and one whose geometry
+    can't be re-perceived: it fails perception, or it splits into more fragments
+    than the graph has while charged (the charge can't be placed). A forced one is
+    corrected too, but the rule keeps it current. The graph correction of a graph
+    without stereo has none.
+    """
+    gra = assignment.graph
+    if point.order != 0 or not isinstance(gra, MolGraph | StereoMolGraph):
+        return None
+    changes = protomol.connectivity_changes(gra, geo_row)
+    findings: dict[str, Any] = {
+        name: [list(item) for item in items]
+        for name, items in asdict(changes).items()
+        if items
+    }
+    perceived = None
+    clear = changes.missing_bonds or changes.extra_bonds
+    placeable = not (changes.fragments and geo_row.charge)
+    if clear and placeable and add_correction:
+        try:
+            perceived = from_geometry(geo_row)
+        except _IDENTITY_ERRORS as err:
+            findings["error"] = _error_text(err)
+    _record_check(assignment, "connectivity", findings)
+    if perceived is None:
+        return None
+    if isinstance(gra, MolGraph):
+        # Keep the caller's choice of a graph without stereo
+        perceived = protomol.without_stereo(perceived)
+    return _assignment_from_geometry(point, perceived, corrects=assignment)
+
+
+def _check_stereo(
+    point: StationaryPointRow,
+    assignment: GraphAssignmentRow,
+    geo_row: GeometryRow,
+    *,
+    add_correction: bool = True,
+) -> GraphAssignmentRow | None:
+    """Re-read the parities at the graph's own sites; return a graph correction.
+
+    A plain graph has no sites, so it isn't checked. One is marked, but not
+    corrected, when `add_correction` is false. A forced one is corrected too, but
+    the rule keeps it current.
+    """
+    gra = assignment.graph
+    if not isinstance(gra, StereoMolGraph | StereoReactionGraph):
+        return None
+    measured, sites = protomol.with_measured_parities(gra, geo_row)
+    _record_check(assignment, "stereo", [_jsonable(s) for s in sites])
+    if not sites or not add_correction:
+        return None
+    return _assignment_from_geometry(point, measured, corrects=assignment)
+
+
+def _jsonable(site: int | tuple[int, int]) -> int | list[int]:
+    """Return a stereo site as JSON: an atom, or a bond's two atoms."""
+    return site if isinstance(site, int) else list(site)
+
+
+def _check_reaction_graphs(session: Session) -> None:
+    """Check a current reaction graph against its saddle point's geometry.
+
+    Runs on the assignments `_check_graph_assignments` checked, after it (it resets
+    the result, and may have made a graph correction current): the current one,
+    and each one a new graph correction in its chain of `corrects` supersedes. The
+    non-empty fields of `protomol.saddle_point_mismatches` go under
+    `check_details["reaction"]`; nothing raises and nothing is corrected.
+    """
+    for point, current in _assignments_to_check(session):
+        geo_row = _resolve_geometry(session, point)
+        if geo_row is None:
+            continue
+        assignment: GraphAssignmentRow | None = current
+        while assignment is not None:
+            gra = assignment.graph
+            if gra is not None and _is_reaction(gra):
+                mismatches = protomol.saddle_point_mismatches(gra, geo_row)
+                findings = {
+                    name: [list(bond) for bond in bonds]
+                    for name, bonds in asdict(mismatches).items()
+                    if bonds
+                }
+                _record_check(assignment, "reaction", findings)
+            new_correction = assignment.source == GraphSource.CORRECTION and (
+                assignment in session.new
+            )
+            assignment = assignment.corrects if new_correction else None
 
 
 def _hessian_order(geo_row: GeometryRow, hess: PropertyValueRow) -> int | None:
@@ -691,38 +1128,6 @@ def _hessian_order(geo_row: GeometryRow, hess: PropertyValueRow) -> int | None:
     except ValueError:
         return None
     return stationary_point_order(vibrational_analysis(point))
-
-
-@event.listens_for(AutostorageSession, "before_flush")
-def verify_trajectory_geometry_ndim(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Ensure each linked geometry's index length matches its trajectory's ndim.
-
-    A trajectory without an ndim adopts the index length of its first link.
-    This runs before the flush (rather than in a mapper-level "before_insert"
-    hook) so that the inferred `TrajectoryRow.ndim` is persisted too.
-    """
-    for link in _pending(session, GeometryTrajectoryLink):
-        traj = _resolve_trajectory(session, link)
-        if traj is None:
-            continue
-
-        index_len = None if link.index is None else len(link.index)
-        if index_len is None:
-            if traj.ndim is not None:
-                msg = f"Geometry index is missing but trajectory ndim is {traj.ndim}"
-                raise ValueError(msg)
-        elif traj.ndim is None:
-            traj.ndim = index_len
-        elif index_len != traj.ndim:
-            msg = (
-                f"Geometry index length {index_len} does not match "
-                f"trajectory ndim {traj.ndim}"
-            )
-            raise ValueError(msg)
 
 
 def _resolve_trajectory(
@@ -807,44 +1212,6 @@ def _fill_link_values(
         else:
             values[dim] = float(value)
     link.values = values
-
-
-@event.listens_for(AutostorageSession, "before_flush")
-def fill_trajectory_axis_values(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Validate trajectory axes, and fill in the values of their geometries.
-
-    Missing values of measurable axes (distances, angles, dihedrals) are measured
-    from each geometry, and `pint.Quantity` values are converted to the axis's
-    units. Adding an axis to a trajectory fills in the values of its existing
-    geometries. Registered after `verify_trajectory_geometry_ndim`, so that the
-    inferred ndim is available.
-    """
-    # Rows aren't hashable, so they are keyed by `id()`
-    axes_by_traj: dict[int, dict[int, TrajectoryAxisRow]] = {}
-
-    def _axes(traj: TrajectoryRow) -> dict[int, TrajectoryAxisRow]:
-        key = id(traj)
-        if key not in axes_by_traj:
-            axes_by_traj[key] = {axis.axis: axis for axis in traj.axes}
-        return axes_by_traj[key]
-
-    links = {id(link): link for link in _pending(session, GeometryTrajectoryLink)}
-    for axis in _pending(session, TrajectoryAxisRow):
-        traj = _resolve_trajectory(session, axis)
-        _check_axis(axis, traj)
-        if traj is not None:
-            # Include axes linked only by foreign key
-            _axes(traj)[axis.axis] = axis
-            links.update((id(link), link) for link in traj.geometry_links)
-
-    for link in links.values():
-        traj = _resolve_trajectory(session, link)
-        if traj is not None:
-            _fill_link_values(session, link, traj, _axes(traj))
 
 
 type _IdentityKey = tuple[str, str]
@@ -958,7 +1325,7 @@ def _generate_identity(
     try:
         result = algorithm.identity_fn(geo_row, gra, other_geos or None)
     except _IDENTITY_ERRORS as err:
-        reason = f"{type(err).__name__}: {err}"
+        reason = _error_text(err)
     else:
         if not isinstance(result, IdentityResult):
             result = IdentityResult(result)
@@ -977,45 +1344,6 @@ def _generate_identity(
     msg = f"Skipping {algorithm.name!r} identity for GeometryRow {geo_row.id}: {reason}"
     warnings.warn(msg, IdentityGenerationWarning, stacklevel=2)
     return None
-
-
-type _GraphGetter = Callable[[], tuple[AnyGraph | None, GraphAssignmentRow | None]]
-"""Returns the graph for the `uses_graph` algorithms (None to skip them), and the
-assignment it came from."""
-
-
-def _graph_getter(
-    ctx: "_IdentityFlushContext", obj: StationaryPointRow, geo_row: GeometryRow
-) -> _GraphGetter:
-    """Return the getter of the graph the `uses_graph` algorithms get for `obj`.
-
-    The current assignment's graph, if any. Otherwise, a minimum's graph is
-    perceived from its geometry (once, warning on failure), and a saddle point
-    skips the graph algorithms.
-    """
-    cached: list[tuple[AnyGraph | None, GraphAssignmentRow | None]] = []
-
-    def _get() -> tuple[AnyGraph | None, GraphAssignmentRow | None]:
-        if cached:
-            return cached[0]
-        current = _current_assignment(obj, ctx.new_assignments)
-        if current is not None:
-            cached.append((current.graph, current))
-        elif obj.order != 0:
-            cached.append((None, None))
-        else:
-            try:
-                cached.append((from_geometry(geo_row), None))
-            except _IDENTITY_ERRORS as err:
-                msg = (
-                    f"Skipping graph identities for GeometryRow {geo_row.id}: no "
-                    f"graph perceived ({type(err).__name__}: {err})."
-                )
-                warnings.warn(msg, IdentityGenerationWarning, stacklevel=4)
-                cached.append((None, None))
-        return cached[0]
-
-    return _get
 
 
 def _kept_identity_keys(
@@ -1067,24 +1395,25 @@ def _attach_identities(
     issued and its identity is skipped. Algorithms that do not apply to
     stationary points of the given order are skipped.
 
-    Only algorithms that read the graph (`uses_graph`) are passed a graph (see
-    `_graph_getter`), and their links record its assignment; the others get
-    `None`. With `graph_only`, only the `uses_graph` algorithms are run, and the
-    other links are kept.
+    Only algorithms that read the graph (`uses_graph`) are passed the current
+    assignment's graph, and their links record the assignment; the others get
+    `None`. Without a graph, the `uses_graph` algorithms are skipped. With
+    `graph_only`, only the `uses_graph` algorithms are run, and the other links are
+    kept.
     """
     geo_row = _resolve_geometry(ctx.session, obj)
     if geo_row is None:
         # Without a geometry there is nothing to compute identities from
         return
 
-    get_graph = _graph_getter(ctx, obj, geo_row)
+    current = _current_assignment(obj, ctx.new_assignments)
+    gra = None if current is None else current.graph
     keys = _kept_identity_keys(ctx, obj)
     for algorithm in ctx.algorithms:
         if not algorithm.applies_to(obj.order):
             continue
         if graph_only and not algorithm.uses_graph:
             continue
-        gra, assignment = get_graph() if algorithm.uses_graph else (None, None)
         if algorithm.uses_graph and gra is None:
             continue
         name = algorithm.name
@@ -1095,13 +1424,15 @@ def _attach_identities(
         if parent_key is not None:
             other_geos = _sibling_geometries(ctx, obj, name, parent_key)
 
-        result = _generate_identity(algorithm, geo_row, gra, other_geos)
+        result = _generate_identity(
+            algorithm, geo_row, gra if algorithm.uses_graph else None, other_geos
+        )
         if result is None:
             continue
 
         value = result.value
         ident = _get_or_create_identity(ctx, name, value)
-        _link_identity(obj, ident, result, assignment)
+        _link_identity(obj, ident, result, current if algorithm.uses_graph else None)
         keys[name] = (name, value)
         if parent_key is not None:
             pending = ctx.pending_siblings.setdefault((parent_key, name), {})
@@ -1119,12 +1450,7 @@ def _identity_inputs_changed(obj: StationaryPointRow) -> bool:
     )
 
 
-@event.listens_for(AutostorageSession, "before_flush")
-def add_registry_identities_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
+def _add_registry_identities(session: Session) -> None:
     """Attach registry identities to new stationary points.
 
     Generates and attaches an `IdentityRow` for every registered algorithm (e.g.
@@ -1169,38 +1495,6 @@ def _link_algorithm_name(session: Session, link: IdentityStationaryLink) -> str 
     return None if ident is None else ident.algorithm_name
 
 
-@event.listens_for(AutostorageSession, "before_flush")
-def verify_identity_atom_maps_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Check that a new or changed link's `atom_map` permutes its point's atoms.
-
-    Raises:
-        ValueError: If an `atom_map` isn't a permutation of the point geometry's
-            atom indices.
-    """
-    for link in _pending(session, IdentityStationaryLink):
-        if link.atom_map is None:
-            continue
-        if link not in session.new and not _has_changes(link, "atom_map"):
-            continue
-        point = _resolve_point(session, link)
-        if point is None:
-            continue
-        geo_row = _resolve_geometry(session, point)
-        if geo_row is None or _is_permutation(link.atom_map, geo_row.atom_count):
-            continue
-        algorithm_name = _link_algorithm_name(session, link)
-        msg = (
-            f"atom_map {link.atom_map} of the {algorithm_name!r} identity of "
-            f"StationaryPointRow {point.id} is not a permutation of its "
-            f"{geo_row.atom_count} atoms."
-        )
-        raise ValueError(msg)
-
-
 @dataclass
 class _ModelHashFlushContext:
     """Per-flush cache of pending `ModelHashRow`s, keyed by algorithm name and value.
@@ -1238,7 +1532,7 @@ def _generate_model_hash(algorithm: ModelHashAlgorithm, row: ModelRow) -> str | 
     try:
         value = algorithm.hash(row)
     except _MODEL_HASH_ERRORS as err:
-        reason = f"{type(err).__name__}: {err}"
+        reason = _error_text(err)
     else:
         if not value:
             reason = "empty hash value."
@@ -1279,32 +1573,3 @@ def _model_hash_inputs_changed(row: ModelRow) -> bool:
         state.attrs[name].history.has_changes()
         for name in ("program", "method", "basis", "keywords")
     )
-
-
-@event.listens_for(AutostorageSession, "before_flush")
-def add_model_hashes_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Attach registry model hashes to new models.
-
-    Generates and attaches a `ModelHashRow` for every registered algorithm that
-    applies to the model's program (e.g. `minimal@1`, `exact@1`). Hashes of
-    persisted models are regenerated if their program, method, basis or
-    keywords change.
-    """
-    new = [obj for obj in session.new if isinstance(obj, ModelRow)]
-    changed = [
-        obj
-        for obj in session.dirty
-        if isinstance(obj, ModelRow) and _model_hash_inputs_changed(obj)
-    ]
-    if not new and not changed:
-        return
-
-    ctx = _ModelHashFlushContext(session=session)
-    for row in changed:
-        row.hash_links.clear()
-    for row in new + changed:
-        _attach_model_hashes(ctx, row)
