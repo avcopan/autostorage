@@ -107,7 +107,7 @@ with db.session() as new_session:
     assert stored.is_validated
     assert new_session.exec(query.stationary_points(order=0)).all() == []
     assert {link.identity.algorithm_name for link in stored.identity_links} == {
-        "hill_formula",
+        "hill_formula@0",
         "pm_conn@0",
         "pm_low_t@0",
         "amchi_low_t@0",

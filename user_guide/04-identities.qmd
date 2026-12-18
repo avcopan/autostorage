@@ -15,20 +15,20 @@ autostorage registers the following algorithms itself:
 
 | algorithm | kind | parent | value |
 |---|---|---|---|
-| `rdkit_inchi_conn` | `isomer` | | Connectivity InChI (no stereo layers), from `autogeom.inchi(geo, stereo=False)` |
-| `rdkit_inchi` | `stereoisomer` | | Standard InChI, from `autogeom.inchi` |
-| `rdkit_smiles` | `stereoisomer` | `rdkit_inchi` | SMILES, from `autogeom.smiles` |
-| `hill_formula` | `formula` | `rdkit_inchi` | Formula in Hill order, from `autogeom.formula` |
+| `rdkit_inchi_conn@0` | `isomer` | | Connectivity InChI (no stereo layers), from `autogeom.inchi(geo, stereo=False)` |
+| `rdkit_inchi@0` | `stereoisomer` | | Standard InChI, from `autogeom.inchi` |
+| `rdkit_smiles@0` | `stereoisomer` | `rdkit_inchi@0` | SMILES, from `autogeom.smiles` |
+| `hill_formula@0` | `formula` | `rdkit_inchi@0` | Formula in Hill order, from `autogeom.formula` |
 | `pm_conn@0` | `isomer` | | Canonical JSON of `protomol.without_stereo(gra)` (a reaction graph in its canonical direction, `protomol.canonical_direction`), with the `atom_map`. It reads the graph but does not store it (see [Graphs](#graphs)) |
 | `pm_low_t@0` | `low_t_stereoisomer` | | The canonical graph under the low-T scheme: `protomol.with_parities(protomol.low_t(gra), geo)`, and for a reaction graph its `protomol.transition_state` in its canonical direction, as `protomol.to_json` of `canonical_form`, with the `atom_map`. It stores the graph (see [Graphs](#graphs)) |
 | `amchi_low_t@0` | `low_t_stereoisomer` | | The direction-free AMChI, computed by [amchi](https://github.com/avcopan/amchi) from the bonds of the point's graph, with the `atom_map`. A TS's value ends in `/r2`. It reads the graph but does not store it (see [AMChI](#amchi)) |
 
 When a `StationaryPointRow` is added through a `Database.session()`, an `IdentityRow` is attached to it for every registered algorithm, and regenerated if its geometry or `order` changes.
-Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn`, `rdkit_inchi`, and `rdkit_smiles`, are skipped for higher-order saddle points.
-Unrestricted algorithms such as `hill_formula` apply to every order.
+Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn@0`, `rdkit_inchi@0`, and `rdkit_smiles@0`, are skipped for higher-order saddle points.
+Unrestricted algorithms such as `hill_formula@0` apply to every order.
 The graph algorithms (`pm_conn@0`, `pm_low_t@0`, `amchi_low_t@0`) are not restricted by order: they apply to any point with a graph (see [Graphs](#graphs)).
 Stationary points with the same value share one `IdentityRow`.
-Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn` identity but have different `rdkit_inchi` identities.
+Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn@0` identity but have different `rdkit_inchi@0` identities.
 If an algorithm fails for a geometry (for example, InChI for a metal complex), an `IdentityGenerationWarning` is issued and that identity is skipped.
 
 Look stationary points up by identity with `query.stationary_points` (see [Queries](07-queries.qmd)):
@@ -54,7 +54,7 @@ An identity function has the signature `(geo, gra=None, other_geos=None) -> str 
 For an algorithm with a `parent`, `other_geos` holds one geometry per existing identity value among the stationary points that share this geometry's *parent* identity.
 The function can then return one of those existing values instead of making a new one.
 
-`rdkit_smiles` uses this: its parent is `rdkit_inchi`, so if a stationary point with the same InChI already has a SMILES, that SMILES is reused, even if it isn't RDKit's canonical one.
+`rdkit_smiles@0` uses this: its parent is `rdkit_inchi@0`, so if a stationary point with the same InChI already has a SMILES, that SMILES is reused, even if it isn't RDKit's canonical one.
 The same mechanism lets a conformer algorithm compare a new geometry only against the conformers of the same species.
 
 ## Registering your own algorithm
@@ -179,7 +179,7 @@ See the example "Logging a Saddle Point Optimization".
 Graph algorithms (those with `uses_graph=True`) are passed the current assignment's graph; the others are passed `None`.
 A point stored without an assignment gets one perceived from its geometry (see [Sources](#sources)).
 
-`pm_low_t@0` reassigns the graph's stereo sites with the low-T scheme (`protomol.low_t`, protomol P54 and P57): it keeps the sites the graph shares with the scheme, with their parities, drops the others, and reads the parity of each added site from the geometry (`protomol.with_parities`). So a plain `MolGraph` gives the same value as the perceived graph, and the two N invertomers of an amine get different values, though `rdkit_inchi` gives them one.
+`pm_low_t@0` reassigns the graph's stereo sites with the low-T scheme (`protomol.low_t`, protomol P54 and P57): it keeps the sites the graph shares with the scheme, with their parities, drops the others, and reads the parity of each added site from the geometry (`protomol.with_parities`). So a plain `MolGraph` gives the same value as the perceived graph, and the two N invertomers of an amine get different values, though `rdkit_inchi@0` gives them one.
 
 For a transition state, `pm_low_t@0` reads every side slot of the reaction graph at the saddle point's own geometry (protomol P97), makes it the TS of its channel (`protomol.transition_state`, which leaves undetermined what the TS doesn't fix), and puts it in its canonical direction. So a TS and its reverse share one value, and its mirror image has its own (protomol P99). Identity values are names: nothing reads a graph back out of them.
 
@@ -219,6 +219,23 @@ A saddle point's perceived graph is a species graph, since its breaking and form
 
 If no graph can be perceived, the perceived assignment holds no graph and is marked `GraphCheck.INCONSISTENT`, with the error under `check_details["perception"]`; an `IdentityGenerationWarning` is issued and the graph algorithms are skipped.
 When the point's geometry or `order` changes, it is perceived again, and the new perception becomes current.
+
+A geometry of several molecules, a complex, is perceived one fragment at a time: `from_geometry` reads each fragment as neutral and gives it the spin that makes the fragments add up to the geometry's `spin`.
+If more than one assignment of spins fits, perception fails as above and the complex gets no graph identities.
+Quartet CH3···O2 is perceived (doublet CH3 and triplet O2), but doublet CH3···O2 isn't, since O2 could be singlet or triplet.
+If you know the fragments, assign the graph yourself, as for a reactive saddle point:
+
+```python
+gra = protomol.StereoMolGraph(
+    symbols=["C", "H", "H", "H", "O", "O"],
+    bonds=[(0, 1), (0, 2), (0, 3), (4, 5)],
+    fragments=[
+        protomol.Fragment(atoms=(0, 1, 2, 3), charge=0, spin=1),
+        protomol.Fragment(atoms=(4, 5), charge=0, spin=0),  # singlet O2
+    ],
+)
+session.add(GraphAssignmentRow(stationary=stp, graph=gra))
+```
 
 #### The current assignment
 

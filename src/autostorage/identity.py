@@ -198,7 +198,7 @@ def rdkit_inchi_conn_identity_fn(
 
 
 rdkit_inchi_conn = IdentityAlgorithmRegistry.register(
-    name="rdkit_inchi_conn",
+    name="rdkit_inchi_conn@0",
     kind=IdentityKind.ISOMER,
     identity_fn=rdkit_inchi_conn_identity_fn,
     orders={0},
@@ -216,7 +216,7 @@ def rdkit_inchi_identity_fn(
 
 
 rdkit_inchi = IdentityAlgorithmRegistry.register(
-    name="rdkit_inchi",
+    name="rdkit_inchi@0",
     kind=IdentityKind.STEREOISOMER,
     identity_fn=rdkit_inchi_identity_fn,
     orders={0},
@@ -244,13 +244,13 @@ def rdkit_smiles_identity_fn(
 
 
 rdkit_smiles = IdentityAlgorithmRegistry.register(
-    name="rdkit_smiles",
+    name="rdkit_smiles@0",
     kind=IdentityKind.STEREOISOMER,
     identity_fn=rdkit_smiles_identity_fn,
     parent=rdkit_inchi,
     orders={0},
 )
-"""SMILES from RDKit (kind: stereoisomer; parent: `rdkit_inchi`; minima only).
+"""SMILES from RDKit (kind: stereoisomer; parent: `rdkit_inchi@0`; minima only).
 
 The SMILES of an existing stationary point with the same InChI is reused.
 """
@@ -266,7 +266,7 @@ def hill_formula_identity_fn(
 
 
 hill_formula = IdentityAlgorithmRegistry.register(
-    name="hill_formula",
+    name="hill_formula@0",
     kind=IdentityKind.FORMULA,
     identity_fn=hill_formula_identity_fn,
 )
@@ -360,7 +360,7 @@ graph).
 
 A species graph gives a species value at any order (a conformational saddle point
 shares its species' bin), and a reaction graph gives the TS's value (pm P97, P98).
-Unlike `rdkit_inchi`, it tells apart configurations that only interconvert at high
+Unlike `rdkit_inchi@0`, it tells apart configurations that only interconvert at high
 temperature, such as the two invertomers of an amine N.
 """
 

@@ -88,9 +88,9 @@ def test_stationary_points_by_identity(database: Database, form: str) -> None:
         session.commit()
         identity = {
             "algorithm": (rdkit_inchi, WATER_INCHI),
-            "name": ("rdkit_inchi", WATER_INCHI),
+            "name": ("rdkit_inchi@0", WATER_INCHI),
             "algorithm row": (
-                session.get_one(IdentityAlgorithmRow, "rdkit_inchi"),
+                session.get_one(IdentityAlgorithmRow, "rdkit_inchi@0"),
                 WATER_INCHI,
             ),
             "identity row": session.exec(query.identities(rdkit_inchi)).one(),
