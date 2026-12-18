@@ -869,10 +869,10 @@ class StationaryPointRow(SQLModel, table=True):
 class GraphAssignmentRow(SQLModel, table=True):
     """A graph assigned to a stationary point: a record of what was claimed.
 
-    The graph is index-aligned with the point's geometry. An assignment is never
-    edited; a correction is a new assignment. Add one like any other row: on flush,
-    a new caller assignment becomes the point's current one, and the point's graph
-    identities are recomputed from it.
+    The graph is index-aligned with the point's geometry. Its claim is never
+    edited; a graph correction is a new assignment. Add one like any other row: on
+    flush, a new caller assignment becomes the point's current one, and the point's
+    graph identities are recomputed from it.
 
     Attributes:
         id: Primary key.
@@ -880,7 +880,7 @@ class GraphAssignmentRow(SQLModel, table=True):
         graph: The protomol graph, or `None` for a failed perception.
         source: Where the graph came from.
         corrects_id: Foreign key to the assignment this one corrects, if any.
-        is_forced: Whether the assignment is never superseded by a correction.
+        is_forced: Whether the assignment is never superseded by a graph correction.
         is_current: Whether this is the point's current assignment; set on flush.
         check: The result of checking the graph against the geometry.
         check_details: The check's findings.
@@ -927,10 +927,13 @@ class GraphAssignmentRow(SQLModel, table=True):
         back_populates="graph_assignments",
         sa_relationship_kwargs={"foreign_keys": "[GraphAssignmentRow.stationary_id]"},
     )
+    # post_update keeps the flush from ordering this table row by row, which could
+    # insert a new current assignment before clearing the old one's `is_current`
     corrects: "GraphAssignmentRow" = Relationship(
         sa_relationship_kwargs={
             "foreign_keys": "[GraphAssignmentRow.corrects_id]",
             "remote_side": "[GraphAssignmentRow.id]",
+            "post_update": True,
         }
     )
 

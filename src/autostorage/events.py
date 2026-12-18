@@ -7,15 +7,22 @@ sessions in the same process.
 
 import warnings
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pint
+import protomol
 from amchi import AmchiError
 from autogeom import GeometryConversionError, ureg
 from autogeom.vib import PESPoint, stationary_point_order, vibrational_analysis
-from protomol import AnyGraph, from_geometry
+from protomol import (
+    AnyGraph,
+    StereoMolGraph,
+    StereoReactionGraph,
+    from_geometry,
+)
 from sqlalchemy import event, inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper, UOWTransaction, aliased
@@ -474,6 +481,7 @@ def resolve_graphs_and_identities_before_flush(
     _add_perceived_graph_assignments(session)
     _set_current_graph_assignments(session)
     _verify_graph_assignments(session)
+    _check_graph_assignments(session)
     _add_registry_identities(session)
 
 
@@ -808,13 +816,20 @@ def _perception(point: StationaryPointRow, geo_row: GeometryRow) -> GraphAssignm
 
 
 def _assignment_from_geometry(
-    point: StationaryPointRow, graph: AnyGraph | None
+    point: StationaryPointRow,
+    graph: AnyGraph | None,
+    corrects: GraphAssignmentRow | None = None,
 ) -> GraphAssignmentRow:
-    """Return an assignment of `graph` read from the geometry, with the version."""
+    """Return an assignment of `graph` read from the geometry, with the version.
+
+    It is a perception, or a graph correction if it `corrects` another.
+    """
+    source = GraphSource.PERCEIVED if corrects is None else GraphSource.CORRECTION
     return GraphAssignmentRow(
         stationary=point,
         graph=graph,
-        source=GraphSource.PERCEIVED,
+        source=source,
+        corrects=corrects,
         autostorage_version=__version__,
     )
 
@@ -830,7 +845,8 @@ def _set_current_graph_assignments(session: Session) -> None:
     A point's newest caller assignment is current: the newest is the last added to
     the session, not the latest timestamp. Without one, the current one stays, or a
     perceived one becomes current if the point has none or its current one is a
-    failed perception.
+    failed perception. A graph correction of the current assignment then
+    supersedes it, unless that one is forced.
     """
     for point, pending in _new_assignments(session).values():
         callers = [a for a in pending if a.source == GraphSource.CALLER]
@@ -841,9 +857,25 @@ def _set_current_graph_assignments(session: Session) -> None:
         ):
             current = pending[-1]
         else:
-            continue
+            current = point.current_graph_assignment
+            if _correction_of(current, pending) is None:
+                continue
+        superseding = _correction_of(current, pending)
+        while superseding is not None:
+            current = superseding
+            superseding = _correction_of(current, pending)
         for assignment in (*pending, *point.graph_assignments):
             assignment.is_current = assignment is current
+
+
+def _correction_of(
+    assignment: GraphAssignmentRow, pending: Sequence[GraphAssignmentRow]
+) -> GraphAssignmentRow | None:
+    """Return the last pending graph correction that supersedes `assignment`, if any."""
+    if assignment.is_forced:
+        return None
+    corrections = [a for a in pending if a.corrects is assignment]
+    return corrections[-1] if corrections else None
 
 
 def _verify_assignment(
@@ -900,6 +932,107 @@ def _verify_graph_assignments(session: Session) -> None:
             current = _current_assignment(point, new)
             if current is not None:
                 _verify_assignment(session, point, current, geometry_changed=True)
+
+
+def _check_graph_assignments(session: Session) -> None:
+    """Check current assignments against their geometry, and add graph corrections.
+
+    Checks the current assignment of each point given a new one, or whose geometry
+    or order changed: stereo. A graph correction becomes current by the rule, and is
+    then checked in turn. One read from the geometry in this flush (a new perception
+    or graph correction) isn't corrected, so a check can't loop.
+    """
+    checked: set[int] = set()
+    read_now = {
+        id(a)
+        for _, pending in _new_assignments(session).values()
+        for a in pending
+        if a.source != GraphSource.CALLER
+    }
+    while True:
+        added = False
+        for point, current in _assignments_to_check(session):
+            if id(current) in checked:
+                continue
+            checked.add(id(current))
+            geo_row = _resolve_geometry(session, point)
+            if current.graph is None or geo_row is None:
+                continue
+            current.check = GraphCheck.UNCHECKED
+            current.check_details = {}
+            correction = _check_stereo(
+                point, current, geo_row, add_correction=id(current) not in read_now
+            )
+            if correction is not None:
+                session.add(correction)
+                read_now.add(id(correction))
+                added = True
+        if not added:
+            return
+        _set_current_graph_assignments(session)
+
+
+def _assignments_to_check(
+    session: Session,
+) -> list[tuple[StationaryPointRow, GraphAssignmentRow]]:
+    """Return the current assignments to check, with their points."""
+    new = _new_assignments(session)
+    found: dict[int, tuple[StationaryPointRow, GraphAssignmentRow]] = {}
+    for point, pending in new.values():
+        current = next((a for a in pending if a.is_current), None)
+        if current is not None:
+            found[id(point)] = (point, current)
+    for point in session.dirty:
+        if isinstance(point, StationaryPointRow) and _identity_inputs_changed(point):
+            current = _current_assignment(point, new)
+            if current is not None:
+                found.setdefault(id(point), (point, current))
+    return list(found.values())
+
+
+def _record_check(
+    assignment: GraphAssignmentRow,
+    name: str,
+    findings: Sequence[Any] | Mapping[str, Any],
+) -> None:
+    """Record one check's findings under `name`: any finding makes it inconsistent.
+
+    The key is added only for findings, which list only non-empty fields. An
+    assignment passes when every check that ran on it found nothing.
+    """
+    if findings:
+        assignment.check = GraphCheck.INCONSISTENT
+        assignment.check_details = {**assignment.check_details, name: findings}
+    elif assignment.check == GraphCheck.UNCHECKED:
+        assignment.check = GraphCheck.CONSISTENT
+
+
+def _check_stereo(
+    point: StationaryPointRow,
+    assignment: GraphAssignmentRow,
+    geo_row: GeometryRow,
+    *,
+    add_correction: bool = True,
+) -> GraphAssignmentRow | None:
+    """Re-read the parities at the graph's own sites; return a graph correction.
+
+    A plain graph has no sites, so it isn't checked. One is marked, but not
+    corrected, when `add_correction` is false. A forced one is corrected too, but
+    the rule keeps it current.
+    """
+    gra = assignment.graph
+    if not isinstance(gra, StereoMolGraph | StereoReactionGraph):
+        return None
+    measured, sites = protomol.with_measured_parities(gra, geo_row)
+    _record_check(assignment, "stereo", [_jsonable(s) for s in sites])
+    if not sites or not add_correction:
+        return None
+    return _assignment_from_geometry(point, measured, corrects=assignment)
+
+
+def _jsonable(site: int | tuple[int, int]) -> int | list[int]:
+    """Return a stereo site as JSON: an atom, or a bond's two atoms."""
+    return site if isinstance(site, int) else list(site)
 
 
 def _hessian_order(geo_row: GeometryRow, hess: PropertyValueRow) -> int | None:

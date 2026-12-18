@@ -129,9 +129,13 @@ class GraphSource(StrEnum):
 
     CALLER = "caller"
     PERCEIVED = "perceived"
-    """Perceived from the geometry, initially or as a connectivity correction."""
-    MEASURED = "measured"
-    """A correction with parities re-read from the geometry at the graph's own sites."""
+    """A first perception from the geometry, correcting nothing."""
+    CORRECTION = "correction"
+    """A graph correction of the assignment it `corrects`, read from the geometry.
+
+    How it was built is in the original's `check_details`: a perception for a
+    connectivity finding, re-read parities for a stereo one.
+    """
 
 
 class GraphCheck(StrEnum):

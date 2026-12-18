@@ -1952,9 +1952,29 @@ class TestGraphIdentities:
             _, perceived = stp.graph_assignments
             assert not failed.is_current
             assert perceived.is_current
+            assert perceived.check == GraphCheck.CONSISTENT
             assert stp.graph == protomol.from_geometry(geo)
             link = _link_for_algorithm(stp, "min_graph@0")
             assert link.graph_assignment_id == perceived.id
+
+    def test_perception_is_checked_consistent(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
+    ) -> None:
+        """A first perception is checked like any assignment, and agrees."""
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
+            )
+            session.add(stp)
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.source == GraphSource.PERCEIVED
+            assert assignment.check == GraphCheck.CONSISTENT
+            assert assignment.check_details == {}
 
     def test_graph_survives_new_session(
         self,
@@ -2148,6 +2168,185 @@ class TestGraphIdentities:
 
             assert stp.graph == second
             assert sum(a.is_current for a in stp.graph_assignments) == 1
+
+
+_EPIMER_SMILES = "C[C@H](O)/C=C/C"
+"""`protomol.examples.species()` with its stereocentre (atom 1) inverted."""
+
+
+@pytest.fixture
+def make_epimer_point(
+    make_calculation: Callable[[], CalculationRow],
+) -> Callable[..., StationaryPointRow]:
+    """Create factory for a point whose geometry is the species example's epimer."""
+    geo = protomol.embed(protomol.from_smiles(_EPIMER_SMILES))
+
+    def _make(*, order: int = 0) -> StationaryPointRow:
+        return StationaryPointRow(
+            geometry=GeometryRow(**geo.model_dump()),
+            calculation=make_calculation(),
+            order=order,
+        )
+
+    return _make
+
+
+class TestStereoCorrections:
+    """A stereo site that disagrees with the geometry gets a graph correction."""
+
+    def test_flipped_site_is_corrected(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """The correction becomes current, identities follow it, the original stays."""
+        gra = protomol.examples.species()
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            caller = GraphAssignmentRow(stationary=stp, graph=gra)
+            session.add(caller)
+            session.commit()
+            stp_id, caller_id = stp.id, caller.id
+
+        with graph_database.session() as session:
+            stp = session.get(StationaryPointRow, stp_id)
+            assert stp is not None
+            assert stp.graph == epimer
+            original, correction = stp.graph_assignments
+            assert original.id == caller_id
+            assert not original.is_current
+            assert original.check == GraphCheck.INCONSISTENT
+            assert original.check_details == {"stereo": [1]}
+            assert correction.is_current
+            assert correction.source == GraphSource.CORRECTION
+            assert correction.corrects_id == caller_id
+            assert correction.autostorage_version == autostorage.__version__
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.identity.value == protomol.canonical_json(epimer)
+            assert link.graph_assignment_id == correction.id
+
+    def test_forced_stays_current_over_its_correction(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A forced graph with a flipped site stays current; its correction doesn't."""
+        gra = protomol.examples.species()
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            session.add(GraphAssignmentRow(stationary=stp, graph=gra, is_forced=True))
+            session.commit()
+
+            forced, correction = stp.graph_assignments
+            assert forced.is_current
+            assert forced.check == GraphCheck.INCONSISTENT
+            assert forced.check_details == {"stereo": [1]}
+            assert not correction.is_current
+            assert correction.source == GraphSource.CORRECTION
+            assert correction.corrects_id == forced.id
+            assert correction.graph == epimer
+            # Not current, so never checked
+            assert correction.check == GraphCheck.UNCHECKED
+            assert stp.graph == gra
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.identity.value == protomol.canonical_json(gra)
+
+    def test_later_caller_is_current_over_correction(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A caller assignment added after a correction becomes current."""
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            session.add(
+                GraphAssignmentRow(stationary=stp, graph=protomol.examples.species())
+            )
+            session.commit()
+
+            later = GraphAssignmentRow(stationary=stp, graph=epimer)
+            session.add(later)
+            session.commit()
+
+            assert [a.source for a in stp.graph_assignments] == [
+                GraphSource.CALLER,
+                GraphSource.CORRECTION,
+                GraphSource.CALLER,
+            ]
+            assert stp.current_graph_assignment is later
+            assert later.check == GraphCheck.CONSISTENT
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.graph_assignment_id == later.id
+
+    def test_new_caller_is_current_after_loading_corrects(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A new caller assignment becomes current after `corrects` was loaded."""
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            session.add(
+                GraphAssignmentRow(stationary=stp, graph=protomol.examples.species())
+            )
+            session.commit()
+            original, correction = stp.graph_assignments
+            assert correction.corrects is original
+
+            later = GraphAssignmentRow(stationary=stp, graph=epimer)
+            session.add(later)
+            session.commit()
+
+            assert stp.current_graph_assignment is later
+            assert not correction.is_current
+
+    def test_plain_graph_is_not_corrected(
+        self,
+        graph_database: Database,
+        make_epimer_point: Callable[..., StationaryPointRow],
+    ) -> None:
+        """A graph with no stereo has no sites to re-read."""
+        plain = protomol.without_stereo(protomol.examples.species())
+        with graph_database.session() as session:
+            stp = make_epimer_point()
+            session.add(GraphAssignmentRow(stationary=stp, graph=plain))
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.is_current
+            assert assignment.source == GraphSource.CALLER
+            assert stp.graph == plain
+
+    def test_geometry_change_rechecks_current(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+    ) -> None:
+        """A new geometry that flips a site corrects the current assignment."""
+        gra = protomol.examples.species()
+        epimer = protomol.from_smiles(_EPIMER_SMILES)
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(**protomol.embed(gra).model_dump()),
+                calculation=make_calculation(),
+            )
+            caller = GraphAssignmentRow(stationary=stp, graph=gra)
+            session.add(caller)
+            session.commit()
+            assert caller.check == GraphCheck.CONSISTENT
+
+            stp.geometry = GeometryRow(**protomol.embed(epimer).model_dump())
+            session.commit()
+
+            assert caller.check == GraphCheck.INCONSISTENT
+            assert stp.graph == epimer
+            assert stp.current_graph_assignment.corrects_id == caller.id
+            link = _link_for_algorithm(stp, "min_graph@0")
+            assert link.identity.value == protomol.canonical_json(epimer)
 
 
 def _reversed_identity_fn(

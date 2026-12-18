@@ -37,10 +37,11 @@ from .models import (
     identity_value_hash,
 )
 from .property import PropertyKind
-from .types import GraphSource, Role
+from .types import GraphCheck, GraphSource, Role
 
 __all__ = [
     "calculations",
+    "graph_assignments",
     "identities",
     "model_by_hash",
     "property_values",
@@ -79,7 +80,11 @@ def stationary_points(  # noqa: PLR0913
         has_steps: Whether the points are in any stage of a step.
         graph_source: Source of the points' current graph assignment, e.g.
             `GraphSource.PERCEIVED` with ``order=1`` for saddle points whose graph
-            is only perceived.
+            is only perceived. `CALLER` matches a caller's own graph, current
+            because nothing corrects it or it is forced. `CORRECTION` matches any
+            graph correction. `PERCEIVED` matches a perception, and a graph
+            correction whose chain of `corrects` leads back to one, so it overlaps
+            `CORRECTION` but never `CALLER`.
         include_pseudo: Whether to also select pseudo stationary points.
     """
     stmt = select(StationaryPointRow)
@@ -119,13 +124,45 @@ def stationary_points(  # noqa: PLR0913
         )
         stmt = stmt.where(in_step if has_steps else ~in_step)
     if graph_source is not None:
-        current_from = select(GraphAssignmentRow.stationary_id).where(
-            col(GraphAssignmentRow.is_current).is_(True),
-            col(GraphAssignmentRow.source) == graph_source,
-        )
-        stmt = stmt.where(point_id.in_(current_from))
+        stmt = stmt.where(point_id.in_(_points_with_current_from(graph_source)))
     if not include_pseudo:
         stmt = stmt.where(col(StationaryPointRow.is_pseudo).is_(False))
+    return stmt
+
+
+def graph_assignments(
+    *,
+    check: GraphCheck | None = None,
+    is_corrected: bool | None = None,
+    source: GraphSource | None = None,
+) -> SelectOfScalar[GraphAssignmentRow]:
+    """Select graph assignments, current or not.
+
+    For example, ``graph_assignments(check=GraphCheck.INCONSISTENT)`` selects the
+    assignments whose graph disagrees with their point's geometry: flipped stereo
+    sites and failed perceptions.
+
+    Args:
+        check: Result of the assignments' check against the geometry.
+        is_corrected: Whether another assignment corrects them.
+        source: Where their graph came from, e.g. `GraphSource.CORRECTION` for
+            graph corrections.
+    """
+    stmt = select(GraphAssignmentRow)
+    if check is not None:
+        stmt = stmt.where(col(GraphAssignmentRow.check) == check)
+    if is_corrected is not None:
+        corrected = select(GraphAssignmentRow.corrects_id).where(
+            col(GraphAssignmentRow.corrects_id).is_not(None)
+        )
+        assignment_id = col(GraphAssignmentRow.id)
+        stmt = stmt.where(
+            assignment_id.in_(corrected)
+            if is_corrected
+            else assignment_id.not_in(corrected)
+        )
+    if source is not None:
+        stmt = stmt.where(col(GraphAssignmentRow.source) == source)
     return stmt
 
 
@@ -290,6 +327,33 @@ def _name(
 ) -> str:
     """Return the name of a registry entry or its row."""
     return item if isinstance(item, str) else item.name
+
+
+def _points_with_current_from(source: GraphSource) -> SelectOfScalar[Any]:
+    """Select the IDs of the points whose current assignment is from `source`.
+
+    For `GraphSource.PERCEIVED`, follows a graph correction's `corrects` back to
+    the assignment it started from, in a recursive query.
+    """
+    assignment_id = col(GraphAssignmentRow.id)
+    stmt = select(GraphAssignmentRow.stationary_id).where(
+        col(GraphAssignmentRow.is_current).is_(True)
+    )
+    if source != GraphSource.PERCEIVED:
+        return stmt.where(col(GraphAssignmentRow.source) == source)
+    # Each assignment with the source of the first in its chain of `corrects`
+    chain = (
+        select(assignment_id, col(GraphAssignmentRow.source).label("origin"))
+        .where(col(GraphAssignmentRow.corrects_id).is_(None))
+        .cte("graph_assignment_chain", recursive=True)
+    )
+    chain = chain.union_all(
+        select(assignment_id, chain.c.origin).join(
+            chain, col(GraphAssignmentRow.corrects_id) == chain.c.id
+        )
+    )
+    from_perception = select(chain.c.id).where(chain.c.origin == source)
+    return stmt.where(assignment_id.in_(from_perception))
 
 
 def _point_ids(identity: Identity) -> SelectOfScalar[Any]:
