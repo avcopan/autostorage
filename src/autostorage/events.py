@@ -347,50 +347,6 @@ def verify_valid_stationary_has_hessian(
             raise ValueError(msg)
 
 
-# Must stay above the listeners that read `is_current` (verify_graph_assignments,
-# add_registry_identities): SQLAlchemy runs them in the order they are registered.
-@event.listens_for(AutostorageSession, "before_flush")
-def set_current_graph_assignments_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Make a point's newest caller assignment its current one.
-
-    The newest is the last added to the session, not the latest timestamp.
-    """
-    for point, pending in _new_assignments(session).values():
-        callers = [a for a in pending if a.source == GraphSource.CALLER]
-        if not callers:
-            continue
-        current = callers[-1]
-        for assignment in (*pending, *point.graph_assignments):
-            assignment.is_current = assignment is current
-
-
-@event.listens_for(AutostorageSession, "before_flush")
-def verify_graph_assignments_before_flush(
-    session: Session,
-    flush_context: UOWTransaction,  # noqa: ARG001
-    instances: object,  # noqa: ARG001
-) -> None:
-    """Check new assignments, and the current one of a point whose inputs changed.
-
-    Raises:
-        ValueError: If an assigned graph's symbols aren't the geometry's, in
-            order, or a minimum is assigned a reaction graph.
-    """
-    new = _new_assignments(session)
-    for point, pending in new.values():
-        for assignment in pending:
-            _verify_assignment(session, point, assignment)
-    for point in session.dirty:
-        if isinstance(point, StationaryPointRow) and _identity_inputs_changed(point):
-            current = _current_assignment(point, new)
-            if current is not None:
-                _verify_assignment(session, point, current)
-
-
 @event.listens_for(AutostorageSession, "before_flush")
 def validate_stationary_order_before_flush(
     session: Session,
@@ -504,45 +460,19 @@ def fill_trajectory_axis_values(
 
 
 @event.listens_for(AutostorageSession, "before_flush")
-def add_registry_identities_before_flush(
+def resolve_graphs_and_identities_before_flush(
     session: Session,
     flush_context: UOWTransaction,  # noqa: ARG001
     instances: object,  # noqa: ARG001
 ) -> None:
-    """Attach registry identities to new stationary points.
+    """Set each point's current graph assignment, check it, then add identities.
 
-    Generates and attaches an `IdentityRow` for every registered algorithm (e.g.
-    InChI, SMILES, Hill formula). Identities of persisted stationary points are
-    regenerated if their geometry or order changes, from the current assignment.
-    A persisted point given a new current assignment, and nothing else, has only
-    its `uses_graph` identities regenerated.
+    One listener, so that the steps run in this order: each reads what the one
+    before it set (`is_current`).
     """
-    new = [obj for obj in session.new if isinstance(obj, StationaryPointRow)]
-    dirty = [obj for obj in session.dirty if isinstance(obj, StationaryPointRow)]
-    changed = [obj for obj in dirty if _identity_inputs_changed(obj)]
-    new_assignments = _new_assignments(session)
-    regraphed = [
-        point
-        for point, pending in new_assignments.values()
-        if any(a.is_current for a in pending) and point not in new + changed
-    ]
-    if not new and not changed and not regraphed:
-        return
-
-    ctx = _IdentityFlushContext(session=session, new_assignments=new_assignments)
-    graph_names = {a.name for a in ctx.algorithms if a.uses_graph}
-    for obj in changed:
-        obj.identity_links.clear()
-    for obj in regraphed:
-        for link in list(obj.identity_links):
-            if link.identity.algorithm_name in graph_names:
-                obj.identity_links.remove(link)
-    for obj in new:
-        _attach_identities(ctx, obj)
-    for obj in changed:
-        _attach_identities(ctx, obj)
-    for obj in regraphed:
-        _attach_identities(ctx, obj, graph_only=True)
+    _set_current_graph_assignments(session)
+    _verify_graph_assignments(session)
+    _add_registry_identities(session)
 
 
 @event.listens_for(AutostorageSession, "before_flush")
@@ -828,6 +758,20 @@ def _current_assignment(
     return point.current_graph_assignment
 
 
+def _set_current_graph_assignments(session: Session) -> None:
+    """Make a point's newest caller assignment its current one.
+
+    The newest is the last added to the session, not the latest timestamp.
+    """
+    for point, pending in _new_assignments(session).values():
+        callers = [a for a in pending if a.source == GraphSource.CALLER]
+        if not callers:
+            continue
+        current = callers[-1]
+        for assignment in (*pending, *point.graph_assignments):
+            assignment.is_current = assignment is current
+
+
 def _verify_assignment(
     session: Session, point: StationaryPointRow, assignment: GraphAssignmentRow
 ) -> None:
@@ -853,6 +797,24 @@ def _verify_assignment(
             "reaction graph."
         )
         raise ValueError(msg)
+
+
+def _verify_graph_assignments(session: Session) -> None:
+    """Check new assignments, and the current one of a point whose inputs changed.
+
+    Raises:
+        ValueError: If an assigned graph's symbols aren't the geometry's, in
+            order, or a minimum is assigned a reaction graph.
+    """
+    new = _new_assignments(session)
+    for point, pending in new.values():
+        for assignment in pending:
+            _verify_assignment(session, point, assignment)
+    for point in session.dirty:
+        if isinstance(point, StationaryPointRow) and _identity_inputs_changed(point):
+            current = _current_assignment(point, new)
+            if current is not None:
+                _verify_assignment(session, point, current)
 
 
 def _hessian_order(geo_row: GeometryRow, hess: PropertyValueRow) -> int | None:
@@ -1220,6 +1182,43 @@ def _identity_inputs_changed(obj: StationaryPointRow) -> bool:
         state.attrs[name].history.has_changes()
         for name in ("geometry", "geometry_id", "order")
     )
+
+
+def _add_registry_identities(session: Session) -> None:
+    """Attach registry identities to new stationary points.
+
+    Generates and attaches an `IdentityRow` for every registered algorithm (e.g.
+    InChI, SMILES, Hill formula). Identities of persisted stationary points are
+    regenerated if their geometry or order changes, from the current assignment.
+    A persisted point given a new current assignment, and nothing else, has only
+    its `uses_graph` identities regenerated.
+    """
+    new = [obj for obj in session.new if isinstance(obj, StationaryPointRow)]
+    dirty = [obj for obj in session.dirty if isinstance(obj, StationaryPointRow)]
+    changed = [obj for obj in dirty if _identity_inputs_changed(obj)]
+    new_assignments = _new_assignments(session)
+    regraphed = [
+        point
+        for point, pending in new_assignments.values()
+        if any(a.is_current for a in pending) and point not in new + changed
+    ]
+    if not new and not changed and not regraphed:
+        return
+
+    ctx = _IdentityFlushContext(session=session, new_assignments=new_assignments)
+    graph_names = {a.name for a in ctx.algorithms if a.uses_graph}
+    for obj in changed:
+        obj.identity_links.clear()
+    for obj in regraphed:
+        for link in list(obj.identity_links):
+            if link.identity.algorithm_name in graph_names:
+                obj.identity_links.remove(link)
+    for obj in new:
+        _attach_identities(ctx, obj)
+    for obj in changed:
+        _attach_identities(ctx, obj)
+    for obj in regraphed:
+        _attach_identities(ctx, obj, graph_only=True)
 
 
 def _link_algorithm_name(session: Session, link: IdentityStationaryLink) -> str | None:

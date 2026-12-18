@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - The examples are on the documentation site, with their output.
 
+### Changed
+- The flush steps that set the current graph assignments, check them and add identities run in one listener, `resolve_graphs_and_identities_before_flush`, in that order (they were `set_current_graph_assignments_before_flush`, `verify_graph_assignments_before_flush` and `add_registry_identities_before_flush`).
+
 ### Fixed
 - The code of the user guide runs, and the tests run it, as they run the examples. The example under "Assigned graphs" was missing the stationary point's calculation.
 
