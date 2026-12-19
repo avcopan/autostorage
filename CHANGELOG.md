@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [0.0.30] - 2026-12-18
 ### Added
 - **Van der Waals complexes**: with protomol fragments, a minimum whose geometry has several fragments is perceived one neutral fragment at a time, with fragment spins that couple to the geometry's `spin` when exactly one assignment can (quartet CH3···O2: doublet CH3, triplet O2). When several can (doublet CH3···O2: singlet or triplet O2), perception fails as for any geometry: an `IdentityGenerationWarning`, and no graph identities. A caller who knows the fragments assigns the graph (`fragments=[protomol.Fragment(...), ...]`), as for a reactive saddle point.
 - The examples are on the documentation site, with their output.

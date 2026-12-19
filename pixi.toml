@@ -12,7 +12,7 @@ autostorage = { path = "." }
 
 [package]
 name = "autostorage"
-version = "0.0.29"
+version = "0.0.30"
 
 [package.build]
 backend = { name = "pixi-build-python", version = "*" }
