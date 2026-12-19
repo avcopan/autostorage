@@ -220,9 +220,9 @@ A saddle point's perceived graph is a species graph, since its breaking and form
 If no graph can be perceived, the perceived assignment holds no graph and is marked `GraphCheck.INCONSISTENT`, with the error under `check_details["perception"]`; an `IdentityGenerationWarning` is issued and the graph algorithms are skipped.
 When the point's geometry or `order` changes, it is perceived again, and the new perception becomes current.
 
-A geometry of several molecules, a complex, is perceived one fragment at a time: `from_geometry` reads each fragment as neutral and gives it the spin that makes the fragments add up to the geometry's `spin`.
-If more than one assignment of spins fits, perception fails as above and the complex gets no graph identities.
-Quartet CH3···O2 is perceived (doublet CH3 and triplet O2), but doublet CH3···O2 isn't, since O2 could be singlet or triplet.
+A van der Waals complex's geometry has several fragments, and is perceived one fragment at a time: `from_geometry` reads each fragment as neutral and gives the fragments spins that can couple to the geometry's `spin`.
+If more than one assignment of spins can, perception fails as above and the complex gets no graph identities.
+Quartet CH3···O2 is perceived (doublet CH3 and triplet O2), but doublet CH3···O2 isn't, since a doublet CH3 couples to a doublet with singlet O2 and with triplet O2.
 If you know the fragments, assign the graph yourself, as for a reactive saddle point:
 
 ```python
@@ -269,7 +269,7 @@ The connectivity check compares bond lengths with 1.3 times the covalent-radius 
 On a reaction graph, the breaking and forming bonds are left out of that comparison and count as bonds for the pieces, and one whose atoms are beyond 2 times the radius sum is a distant reacting bond.
 A saddle point's graph is never corrected for its connectivity: the geometry can't tell a wrong graph from a search that landed on another saddle point.
 Any finding marks the assignment `GraphCheck.INCONSISTENT`; one that passes every check that applies is `GraphCheck.CONSISTENT`, and one no check ran on stays `GraphCheck.UNCHECKED`: one superseded in the flush that added it, or a forced assignment's graph correction (never current).
-A recheck clears the old result first, and a check never raises.
+A recheck clears the old result first, and a check never raises, with one exception: protomol can't yet read a square-planar or octahedral LS from coordinates, and raises `NotImplementedError` rather than skip it, so a graph with one makes the commit raise.
 
 #### Graph corrections
 

@@ -1038,15 +1038,15 @@ def _check_connectivity(
     gra = assignment.graph
     if gra is None:
         return None
-    changes = protomol.geometry_mismatches(gra, geo_row).connectivity
+    mismatches = protomol.geometry_mismatches(gra, geo_row).connectivity
     findings: dict[str, Any] = {
         name: [list(item) for item in items]
-        for name, items in asdict(changes).items()
+        for name, items in asdict(mismatches).items()
         if items
     }
     perceived = None
-    clear = changes.missing_bonds or changes.extra_bonds
-    if clear and point.order == 0 and add_correction:
+    bonds_differ = mismatches.missing_bonds or mismatches.extra_bonds
+    if bonds_differ and point.order == 0 and add_correction:
         try:
             perceived = from_geometry(geo_row)
         except _IDENTITY_ERRORS as err:
@@ -1076,6 +1076,8 @@ def _check_stereo(
     gra = assignment.graph
     if not isinstance(gra, StereoMolGraph | StereoReactionGraph):
         return None
+    # Not `geometry_mismatches(...).stereo`: this gives the corrected graph too, and
+    # leaves out a reaction graph's ts slots (avcopan/protomol#33)
     measured, sites = protomol.with_measured_parities(gra, geo_row)
     _record_check(assignment, "stereo", [_jsonable(s) for s in sites])
     if not sites or not add_correction:

@@ -2754,8 +2754,8 @@ H4 and H6 are not among each other's nearest atoms, and C2-H4 is a full bond.
 """
 
 
-class TestReactionGraphCheck:
-    """A reaction graph is checked against its saddle point's geometry."""
+class TestSaddlePointConnectivity:
+    """A saddle point's reaction graph is checked for connectivity, never corrected."""
 
     def test_consistent_ts_marks_assignment_consistent(
         self,
@@ -2882,13 +2882,13 @@ class TestReactionGraphCheck:
                 "distant_reacting_bonds": [[0, 6], [2, 6]]
             }
 
-    def test_caller_with_stereo_correction_is_reaction_checked(
+    def test_caller_with_stereo_correction_is_connectivity_checked(
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
         ts_point: tuple[Geometry, protomol.ReactionGraph],
     ) -> None:
-        """A caller's graph keeps its own reaction findings next to its correction's."""
+        """A caller's graph keeps its connectivity findings next to its correction's."""
         geo, rxn = ts_point
         # Pull H6 2 Å further from C2, severing the breaking bond C0-H6
         coords = np.array(geo.coordinates)
