@@ -15,20 +15,20 @@ autostorage registers the following algorithms itself:
 
 | algorithm | kind | parent | value |
 |---|---|---|---|
-| `rdkit_inchi_conn` | `isomer` | | Connectivity InChI (no stereo layers), from `autogeom.inchi(geo, stereo=False)` |
-| `rdkit_inchi` | `stereoisomer` | | Standard InChI, from `autogeom.inchi` |
-| `rdkit_smiles` | `stereoisomer` | `rdkit_inchi` | SMILES, from `autogeom.smiles` |
-| `hill_formula` | `formula` | `rdkit_inchi` | Formula in Hill order, from `autogeom.formula` |
+| `rdkit_inchi_conn@0` | `isomer` | | Connectivity InChI (no stereo layers), from `autogeom.inchi(geo, stereo=False)` |
+| `rdkit_inchi@0` | `stereoisomer` | | Standard InChI, from `autogeom.inchi` |
+| `rdkit_smiles@0` | `stereoisomer` | `rdkit_inchi@0` | SMILES, from `autogeom.smiles` |
+| `hill_formula@0` | `formula` | `rdkit_inchi@0` | Formula in Hill order, from `autogeom.formula` |
 | `pm_conn@0` | `isomer` | | Canonical JSON of `protomol.without_stereo(gra)` (a reaction graph in its canonical direction, `protomol.canonical_direction`), with the `atom_map`. It reads the graph but does not store it (see [Graphs](#graphs)) |
 | `pm_low_t@0` | `low_t_stereoisomer` | | The canonical graph under the low-T scheme: `protomol.with_parities(protomol.low_t(gra), geo)`, and for a reaction graph its `protomol.transition_state` in its canonical direction, as `protomol.to_json` of `canonical_form`, with the `atom_map`. It stores the graph (see [Graphs](#graphs)) |
 | `amchi_low_t@0` | `low_t_stereoisomer` | | The direction-free AMChI, computed by [amchi](https://github.com/avcopan/amchi) from the bonds of the point's graph, with the `atom_map`. A TS's value ends in `/r2`. It reads the graph but does not store it (see [AMChI](#amchi)) |
 
 When a `StationaryPointRow` is added through a `Database.session()`, an `IdentityRow` is attached to it for every registered algorithm, and regenerated if its geometry or `order` changes.
-Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn`, `rdkit_inchi`, and `rdkit_smiles`, are skipped for higher-order saddle points.
-Unrestricted algorithms such as `hill_formula` apply to every order.
+Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn@0`, `rdkit_inchi@0`, and `rdkit_smiles@0`, are skipped for higher-order saddle points.
+Unrestricted algorithms such as `hill_formula@0` apply to every order.
 The graph algorithms (`pm_conn@0`, `pm_low_t@0`, `amchi_low_t@0`) are not restricted by order: they apply to any point with a graph (see [Graphs](#graphs)).
 Stationary points with the same value share one `IdentityRow`.
-Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn` identity but have different `rdkit_inchi` identities.
+Stereoisomers such as cis- and trans-1,2-difluoroethene therefore share one `rdkit_inchi_conn@0` identity but have different `rdkit_inchi@0` identities.
 If an algorithm fails for a geometry (for example, InChI for a metal complex), an `IdentityGenerationWarning` is issued and that identity is skipped.
 
 Look stationary points up by identity with `query.stationary_points` (see [Queries](07-queries.qmd)):
@@ -54,7 +54,7 @@ An identity function has the signature `(geo, gra=None, other_geos=None) -> str 
 For an algorithm with a `parent`, `other_geos` holds one geometry per existing identity value among the stationary points that share this geometry's *parent* identity.
 The function can then return one of those existing values instead of making a new one.
 
-`rdkit_smiles` uses this: its parent is `rdkit_inchi`, so if a stationary point with the same InChI already has a SMILES, that SMILES is reused, even if it isn't RDKit's canonical one.
+`rdkit_smiles@0` uses this: its parent is `rdkit_inchi@0`, so if a stationary point with the same InChI already has a SMILES, that SMILES is reused, even if it isn't RDKit's canonical one.
 The same mechanism lets a conformer algorithm compare a new geometry only against the conformers of the same species.
 
 ## Registering your own algorithm
@@ -179,7 +179,7 @@ See the example "Logging a Saddle Point Optimization".
 Graph algorithms (those with `uses_graph=True`) are passed the current assignment's graph; the others are passed `None`.
 A point stored without an assignment gets one perceived from its geometry (see [Sources](#sources)).
 
-`pm_low_t@0` reassigns the graph's stereo sites with the low-T scheme (`protomol.low_t`, protomol P54 and P57): it keeps the sites the graph shares with the scheme, with their parities, drops the others, and reads the parity of each added site from the geometry (`protomol.with_parities`). So a plain `MolGraph` gives the same value as the perceived graph, and the two N invertomers of an amine get different values, though `rdkit_inchi` gives them one.
+`pm_low_t@0` reassigns the graph's stereo sites with the low-T scheme (`protomol.low_t`, protomol P54 and P57): it keeps the sites the graph shares with the scheme, with their parities, drops the others, and reads the parity of each added site from the geometry (`protomol.with_parities`). So a plain `MolGraph` gives the same value as the perceived graph, and the two N invertomers of an amine get different values, though `rdkit_inchi@0` gives them one.
 
 For a transition state, `pm_low_t@0` reads every side slot of the reaction graph at the saddle point's own geometry (protomol P97), makes it the TS of its channel (`protomol.transition_state`, which leaves undetermined what the TS doesn't fix), and puts it in its canonical direction. So a TS and its reverse share one value, and its mirror image has its own (protomol P99). Identity values are names: nothing reads a graph back out of them.
 
@@ -220,6 +220,23 @@ A saddle point's perceived graph is a species graph, since its breaking and form
 If no graph can be perceived, the perceived assignment holds no graph and is marked `GraphCheck.INCONSISTENT`, with the error under `check_details["perception"]`; an `IdentityGenerationWarning` is issued and the graph algorithms are skipped.
 When the point's geometry or `order` changes, it is perceived again, and the new perception becomes current.
 
+A van der Waals complex's geometry has several fragments, and is perceived one fragment at a time: `from_geometry` reads each fragment as neutral and gives the fragments spins that can couple to the geometry's `spin`.
+If more than one assignment of spins can, perception fails as above and the complex gets no graph identities.
+Quartet CH3···O2 is perceived (doublet CH3 and triplet O2), but doublet CH3···O2 isn't, since a doublet CH3 couples to a doublet with singlet O2 and with triplet O2.
+If you know the fragments, assign the graph yourself, as for a reactive saddle point:
+
+```python
+gra = protomol.StereoMolGraph(
+    symbols=["C", "H", "H", "H", "O", "O"],
+    bonds=[(0, 1), (0, 2), (0, 3), (4, 5)],
+    fragments=[
+        protomol.Fragment(atoms=(0, 1, 2, 3), charge=0, spin=1),
+        protomol.Fragment(atoms=(4, 5), charge=0, spin=0),  # singlet O2
+    ],
+)
+session.add(GraphAssignmentRow(stationary=stp, graph=gra))
+```
+
 #### The current assignment
 
 On flush, each point gets one current assignment (`is_current`), by this rule:
@@ -244,25 +261,27 @@ Each check that applies records its findings in `check_details`, under its own k
 
 | check | applies to | `check_details` | graph correction |
 |---|---|---|---|
-| connectivity (`protomol.connectivity_changes`) | a minimum's species graph | `"connectivity"`: the lists among `missing_bonds`, `extra_bonds`, `borderline_missing_bonds`, `borderline_extra_bonds` and `fragments` | a perception, for a clearly missing or extra bond |
+| connectivity (`protomol.geometry_mismatches(...).connectivity`) | any graph | `"connectivity"`: the lists among `missing_bonds`, `extra_bonds`, `fragments` and `distant_reacting_bonds`, and an `error` if the perception for a graph correction failed | on a minimum, a perception, for a missing or extra bond; on a saddle point, none |
 | stereo (`protomol.with_measured_parities`) | a graph with stereo sites | `"stereo"`: the sites whose parity disagrees | the parities re-read |
-| saddle point (`protomol.saddle_point_mismatches`) | a reaction graph | `"reaction"`: the lists of atom pairs among `distant_forming_bonds`, `unstretched_breaking_bonds` and `severed_breaking_bonds` | none |
 
-The saddle-point check asks that the atoms of each forming bond be among each other's nearest non-bonded atoms, and each breaking bond be stretched but not severed.
-Any finding marks the assignment `GraphCheck.INCONSISTENT`; one that passes every check that applies is `GraphCheck.CONSISTENT`, and one no check ran on stays `GraphCheck.UNCHECKED`: one superseded in the flush that added it, a forced assignment's graph correction (never current), or a plain species graph on a saddle point.
-A recheck clears the old result first, and a check never raises.
+The connectivity check compares bond lengths with 1.3 times the covalent-radius sum: a graph's bond is missing beyond 1.4 times, and a bond the graph lacks is extra within 1.2 times; a bond in between agrees either way.
+`fragments` lists the pieces the graph falls into with those differences made, if there are more of them than the graph has.
+On a reaction graph, the breaking and forming bonds are left out of that comparison and count as bonds for the pieces, and one whose atoms are beyond 2 times the radius sum is a distant reacting bond.
+A saddle point's graph is never corrected for its connectivity: the geometry can't tell a wrong graph from a search that landed on another saddle point.
+Any finding marks the assignment `GraphCheck.INCONSISTENT`; one that passes every check that applies is `GraphCheck.CONSISTENT`, and one no check ran on stays `GraphCheck.UNCHECKED`: one superseded in the flush that added it, or a forced assignment's graph correction (never current).
+A recheck clears the old result first, and a check never raises, with one exception: protomol can't yet read a square-planar or octahedral LS from coordinates, and raises `NotImplementedError` rather than skip it, so a graph with one makes the commit raise.
 
 #### Graph corrections
 
 A check that finds the graph wrong may add a graph correction: a new assignment (`source=GraphSource.CORRECTION`) whose `corrects` is the wrong one.
 The graph correction becomes current and the graph identities follow it, while the original stays, marked `INCONSISTENT`; if the original is forced, it stays current instead (see [Forced assignments](#forced-assignments)).
 
-- **Connectivity**: a minimum's graph with a clearly missing or extra bond is corrected by a graph perceived from the geometry, without stereo if the graph had none.
-  A borderline bond only marks it, and so does a geometry that can't be re-perceived: one that splits into more fragments than the graph while charged (the charge can't be placed on a fragment), or whose perception fails (the error is under `check_details["connectivity"]["error"]`).
+- **Connectivity**: a minimum's graph with a missing or extra bond is corrected by a graph perceived from the geometry, without stereo if the graph had none.
+  A geometry that can't be perceived only marks it, with the error under `check_details["connectivity"]["error"]`: for example a charged geometry that splits (which fragment carries the charge isn't fixed), or a complex whose fragment spins fit more than one way (see [Sources](#sources)).
+  A saddle point's graph is only marked.
 - **Stereo**: a graph with a flipped stereo site is corrected by the same graph with the parities of its own sites re-read from the geometry; for a reaction graph, the reacting slots and the breaking and forming bonds are unchanged.
   If a connectivity correction is added, the stereo one isn't, since the perception reads its parities from the geometry; both findings mark the original.
-- **Saddle point**: a reaction graph that doesn't fit its saddle point is only marked.
-  One that also gets a stereo graph correction keeps its own findings, and the graph correction is checked too.
+  A graph only marked for its connectivity, such as a saddle point's, can still get a stereo graph correction, which is checked in turn.
 
 A graph correction is checked in turn, but not corrected again in the same flush.
 Here a graph of one enantiomer is assigned to a geometry of the other:
@@ -307,7 +326,7 @@ print(forced_correction.corrects is forced, forced_correction.is_current)  # Tru
 #### Queries
 
 `query.graph_assignments(check=..., is_corrected=..., source=...)` selects assignments, current or not, by their check result, by whether another assignment corrects them, and by source; each one's `stationary` is its point.
-Its inconsistent assignments that nothing corrects are the findings left standing, such as borderline bonds, a charged geometry that splits into fragments, reaction graphs that don't fit their saddle point, and failed perceptions; a forced graph that disagrees has a graph correction, though it stays current.
+Its inconsistent assignments that nothing corrects are the findings left standing, such as a charged geometry that splits into fragments, saddle points whose graph the geometry contradicts, and failed perceptions; a forced graph that disagrees has a graph correction, though it stays current.
 `query.stationary_points(graph_source=...)` selects points by the source of their current assignment:
 
 - `GraphSource.CALLER`: your own graph, current because nothing corrects it or it is forced.

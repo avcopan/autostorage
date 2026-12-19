@@ -83,7 +83,7 @@ class TestIdentityAlgorithmRegistry:
 
     def test_get(self) -> None:
         """A registered algorithm is returned by name."""
-        assert IdentityAlgorithmRegistry.get("rdkit_inchi") is rdkit_inchi
+        assert IdentityAlgorithmRegistry.get("rdkit_inchi@0") is rdkit_inchi
 
     def test_get_unknown(self) -> None:
         """Looking up an unregistered name raises a KeyError listing the options."""
@@ -94,7 +94,7 @@ class TestIdentityAlgorithmRegistry:
         """Registering an existing name raises a ValueError."""
         with pytest.raises(ValueError, match="already registered"):
             IdentityAlgorithmRegistry.register(
-                name="rdkit_inchi",
+                name="rdkit_inchi@0",
                 kind=IdentityKind.STEREOISOMER,
                 identity_fn=rdkit_inchi.identity_fn,
             )

@@ -51,15 +51,16 @@ An example should check that `output.find_calculation` finds its stored jobs, so
 The docs build runs the cells of the examples and of the user guide (`user_guide/*.qmd`), with the page's folder as the working directory (`Path.cwd()`; `__file__` isn't set), and the tests run them in the same way.
 Write a code block as a `{python}` cell, and mark one that can't run, such as one that needs ORCA or a path of yours, with `#| eval: false`.
 
-### Developing against a local autogeom
+### Developing against local autogeom or protomol
 
-To test changes to autogeom before they are released, put the autogeom repository next to this one and run:
+To test changes to autogeom or protomol before they are released, put their repositories next to this one and run:
 ```bash
-pixi run local start   # use ../autogeom
-pixi run local stop    # use the released autogeom
+pixi run local start   # use ../autogeom and ../protomol
+pixi run local stop    # use the released packages
 ```
-The local checkout's version must satisfy the autogeom bound in `pyproject.toml`.
-`pixi run pre-commit` switches back to the released autogeom, so until the autogeom changes are released, use `pixi run pre-commit-local`.
+`local start` switches on every `# local:true` line in `pixi.toml`; to use only one local package, comment the other line out again (never commit them switched on).
+A local checkout's version must satisfy its bound in `pyproject.toml`.
+`pixi run pre-commit` switches back to the released packages, so until the changes are released, use `pixi run pre-commit-local`.
 
 ## Design
 

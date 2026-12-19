@@ -483,7 +483,6 @@ def resolve_graphs_and_identities_before_flush(
     _set_current_graph_assignments(session)
     _verify_graph_assignments(session)
     _check_graph_assignments(session)
-    _check_reaction_graphs(session)
     _add_registry_identities(session)
 
 
@@ -1026,28 +1025,28 @@ def _check_connectivity(
     *,
     add_correction: bool = True,
 ) -> GraphAssignmentRow | None:
-    """Compare a minimum's bonds with its geometry's; return a graph correction.
+    """Compare the graph's bonds with its geometry's; return a graph correction.
 
-    A saddle point isn't compared. A borderline difference is marked, but not
-    corrected, as is any when `add_correction` is false, and one whose geometry
-    can't be re-perceived: it fails perception, or it splits into more fragments
-    than the graph has while charged (the charge can't be placed). A forced one is
-    corrected too, but the rule keeps it current. The graph correction of a graph
-    without stereo has none.
+    The non-empty fields of `protomol.geometry_mismatches(...).connectivity` are
+    recorded. Only a minimum's missing or extra bond is corrected, by perceiving the
+    geometry again; a saddle point is only marked, as the geometry can't tell a wrong
+    graph from a search that landed elsewhere. Nothing is corrected when
+    `add_correction` is false, or when the perception fails (its error is recorded).
+    A forced graph is corrected too, but the rule keeps it current. The graph
+    correction of a graph without stereo has none.
     """
     gra = assignment.graph
-    if point.order != 0 or not isinstance(gra, MolGraph | StereoMolGraph):
+    if gra is None:
         return None
-    changes = protomol.connectivity_changes(gra, geo_row)
+    mismatches = protomol.geometry_mismatches(gra, geo_row).connectivity
     findings: dict[str, Any] = {
         name: [list(item) for item in items]
-        for name, items in asdict(changes).items()
+        for name, items in asdict(mismatches).items()
         if items
     }
     perceived = None
-    clear = changes.missing_bonds or changes.extra_bonds
-    placeable = not (changes.fragments and geo_row.charge)
-    if clear and placeable and add_correction:
+    bonds_differ = mismatches.missing_bonds or mismatches.extra_bonds
+    if bonds_differ and point.order == 0 and add_correction:
         try:
             perceived = from_geometry(geo_row)
         except _IDENTITY_ERRORS as err:
@@ -1077,6 +1076,8 @@ def _check_stereo(
     gra = assignment.graph
     if not isinstance(gra, StereoMolGraph | StereoReactionGraph):
         return None
+    # Not `geometry_mismatches(...).stereo`: this gives the corrected graph too, and
+    # leaves out a reaction graph's ts slots (avcopan/protomol#33)
     measured, sites = protomol.with_measured_parities(gra, geo_row)
     _record_check(assignment, "stereo", [_jsonable(s) for s in sites])
     if not sites or not add_correction:
@@ -1087,36 +1088,6 @@ def _check_stereo(
 def _jsonable(site: int | tuple[int, int]) -> int | list[int]:
     """Return a stereo site as JSON: an atom, or a bond's two atoms."""
     return site if isinstance(site, int) else list(site)
-
-
-def _check_reaction_graphs(session: Session) -> None:
-    """Check a current reaction graph against its saddle point's geometry.
-
-    Runs on the assignments `_check_graph_assignments` checked, after it (it resets
-    the result, and may have made a graph correction current): the current one,
-    and each one a new graph correction in its chain of `corrects` supersedes. The
-    non-empty fields of `protomol.saddle_point_mismatches` go under
-    `check_details["reaction"]`; nothing raises and nothing is corrected.
-    """
-    for point, current in _assignments_to_check(session):
-        geo_row = _resolve_geometry(session, point)
-        if geo_row is None:
-            continue
-        assignment: GraphAssignmentRow | None = current
-        while assignment is not None:
-            gra = assignment.graph
-            if gra is not None and _is_reaction(gra):
-                mismatches = protomol.saddle_point_mismatches(gra, geo_row)
-                findings = {
-                    name: [list(bond) for bond in bonds]
-                    for name, bonds in asdict(mismatches).items()
-                    if bonds
-                }
-                _record_check(assignment, "reaction", findings)
-            new_correction = assignment.source == GraphSource.CORRECTION and (
-                assignment in session.new
-            )
-            assignment = assignment.corrects if new_correction else None
 
 
 def _hessian_order(geo_row: GeometryRow, hess: PropertyValueRow) -> int | None:

@@ -1097,7 +1097,7 @@ class IdentityAlgorithmRow(SQLModel, table=True):
     """A chemical identifier algorithm, mirroring an `IdentityAlgorithm`.
 
     Attributes:
-        name: Primary key; the registered algorithm name (e.g. ``rdkit_inchi``).
+        name: Primary key; the registered algorithm name (e.g. ``rdkit_inchi@0``).
         kind: Category of identifier produced (e.g. ``stereoisomer``, ``formula``).
         parent_algorithm_name: Foreign key to the parent algorithm, whose identity
             disambiguates this one's `other_geos`, if any.

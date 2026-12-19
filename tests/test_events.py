@@ -789,15 +789,15 @@ class TestAddInchiConnIdentity:
             session.flush()
 
             # Stereo identities should be distinct
-            identity_stereo1 = _identity_for_algorithm(stat_point1, "rdkit_inchi")
-            identity_stereo2 = _identity_for_algorithm(stat_point2, "rdkit_inchi")
+            identity_stereo1 = _identity_for_algorithm(stat_point1, "rdkit_inchi@0")
+            identity_stereo2 = _identity_for_algorithm(stat_point2, "rdkit_inchi@0")
             assert identity_stereo1.id != identity_stereo2.id
             assert identity_stereo1.value == "InChI=1S/C2H2F2/c3-1-2-4/h1-2H/b2-1-"
             assert identity_stereo2.value == "InChI=1S/C2H2F2/c3-1-2-4/h1-2H/b2-1+"
 
             # Connectivity identities should match
-            identity_conn1 = _identity_for_algorithm(stat_point1, "rdkit_inchi_conn")
-            identity_conn2 = _identity_for_algorithm(stat_point2, "rdkit_inchi_conn")
+            identity_conn1 = _identity_for_algorithm(stat_point1, "rdkit_inchi_conn@0")
+            identity_conn2 = _identity_for_algorithm(stat_point2, "rdkit_inchi_conn@0")
             assert identity_conn1.id == identity_conn2.id
             assert identity_conn1.algorithm.kind == "isomer"
             assert identity_conn1.value == "InChI=1S/C2H2F2/c3-1-2-4/h1-2H"
@@ -829,11 +829,11 @@ class TestAddInchiIdentity:
             session.flush()
 
             assert len(_identities(stat_point)) == EXPECTED_IDENTITY_COUNT
-            identity = _identity_for_algorithm(stat_point, "rdkit_inchi")
+            identity = _identity_for_algorithm(stat_point, "rdkit_inchi@0")
             assert identity.algorithm.kind == "stereoisomer"
             assert identity.value == "InChI=1S/CH4/h1H4"
-            assert _identity_for_algorithm(stat_point, "rdkit_smiles").value == "C"
-            assert _identity_for_algorithm(stat_point, "hill_formula").value == "CH4"
+            assert _identity_for_algorithm(stat_point, "rdkit_smiles@0").value == "C"
+            assert _identity_for_algorithm(stat_point, "hill_formula@0").value == "CH4"
 
     def test_existing_inchi_identity_reused(
         self,
@@ -864,8 +864,8 @@ class TestAddInchiIdentity:
 
             assert len(_identities(stat1)) == EXPECTED_IDENTITY_COUNT
             assert len(_identities(stat2)) == EXPECTED_IDENTITY_COUNT
-            inchi1 = _identity_for_algorithm(stat1, "rdkit_inchi")
-            inchi2 = _identity_for_algorithm(stat2, "rdkit_inchi")
+            inchi1 = _identity_for_algorithm(stat1, "rdkit_inchi@0")
+            inchi2 = _identity_for_algorithm(stat2, "rdkit_inchi@0")
             assert inchi1.id == inchi2.id
             assert inchi1.value == "InChI=1S/CH4/h1H4"
 
@@ -903,8 +903,8 @@ class TestAddInchiIdentity:
 
             assert len(_identities(stat1)) == EXPECTED_IDENTITY_COUNT
             assert len(_identities(stat2)) == EXPECTED_IDENTITY_COUNT
-            inchi1 = _identity_for_algorithm(stat1, "rdkit_inchi")
-            inchi2 = _identity_for_algorithm(stat2, "rdkit_inchi")
+            inchi1 = _identity_for_algorithm(stat1, "rdkit_inchi@0")
+            inchi2 = _identity_for_algorithm(stat2, "rdkit_inchi@0")
             assert inchi1.id != inchi2.id
             assert inchi1.value == "InChI=1S/CH4/h1H4"
             assert inchi2.value == "InChI=1S/H2O/h1H2"
@@ -935,9 +935,9 @@ class TestAddInchiIdentity:
 
             # Identity should be auto-populated despite using relationship objects
             assert len(_identities(stat_point)) == EXPECTED_IDENTITY_COUNT
-            identity = _identity_for_algorithm(stat_point, "rdkit_inchi")
+            identity = _identity_for_algorithm(stat_point, "rdkit_inchi@0")
             assert identity.algorithm.kind == "stereoisomer"
-            assert identity.algorithm.name == "rdkit_inchi"
+            assert identity.algorithm.name == "rdkit_inchi@0"
             assert identity.value == "InChI=1S/CH4/h1H4"
 
 
@@ -1256,7 +1256,7 @@ class TestIdentityGenerationFailures:
                 session.commit()
 
             assert [(i.algorithm.name, i.value) for i in _identities(stp)] == [
-                ("hill_formula", "Cl2Fe")
+                ("hill_formula@0", "Cl2Fe")
             ]
 
     def test_empty_identity_value_skipped(
@@ -1311,12 +1311,12 @@ class TestIdentitiesOnGeometryChange:
             )
             session.add(stp)
             session.commit()
-            ethanol = _identity_for_algorithm(stp, "rdkit_inchi").value
+            ethanol = _identity_for_algorithm(stp, "rdkit_inchi@0").value
 
             stp.geometry = GeometryRow(**protomol.embed(_DIMETHYL_ETHER).model_dump())
             session.commit()
 
-            assert _identity_for_algorithm(stp, "rdkit_inchi").value != ethanol
+            assert _identity_for_algorithm(stp, "rdkit_inchi@0").value != ethanol
 
     def test_reassigned_geometry_discards_algorithm_cache(
         self,
@@ -1362,8 +1362,10 @@ class TestOrderRestrictedIdentities:
             session.commit()
 
             names = {i.algorithm.name for i in _identities(stp)}
-            assert names.isdisjoint({"rdkit_inchi", "rdkit_inchi_conn", "rdkit_smiles"})
-            assert "hill_formula" in names
+            assert names.isdisjoint(
+                {"rdkit_inchi@0", "rdkit_inchi_conn@0", "rdkit_smiles@0"}
+            )
+            assert "hill_formula@0" in names
 
     def test_order_change_regenerates_identities(
         self,
@@ -1378,13 +1380,13 @@ class TestOrderRestrictedIdentities:
             )
             session.add(stp)
             session.commit()
-            assert "rdkit_inchi" in {i.algorithm.name for i in _identities(stp)}
+            assert "rdkit_inchi@0" in {i.algorithm.name for i in _identities(stp)}
 
             stp.order = 1
             session.commit()
             names = {i.algorithm.name for i in _identities(stp)}
-            assert "rdkit_inchi" not in names
-            assert "hill_formula" in names
+            assert "rdkit_inchi@0" not in names
+            assert "hill_formula@0" in names
 
             stp.order = 0
             session.commit()
@@ -1885,7 +1887,7 @@ class TestGraphIdentities:
 
             names = {i.algorithm.name for i in _identities(stp)}
             assert "amchi_low_t@0" not in names
-            assert {"hill_formula", "pm_low_t@0"} <= names
+            assert {"hill_formula@0", "pm_low_t@0"} <= names
 
     def test_perception_failure_recorded(
         self,
@@ -1986,12 +1988,14 @@ class TestGraphIdentities:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A perception that disagrees is marked, but never corrected by itself."""
-        changes = protomol.connectivity_changes
+        mismatches = protomol.geometry_mismatches
 
         def _missing(gra: protomol.MolGraph, geo: Geometry) -> object:
-            return replace(changes(gra, geo), missing_bonds=((0, 1),))
+            found = mismatches(gra, geo)
+            missing = replace(found.connectivity, missing_bonds=((0, 1),))
+            return replace(found, connectivity=missing)
 
-        monkeypatch.setattr(protomol, "connectivity_changes", _missing)
+        monkeypatch.setattr(protomol, "geometry_mismatches", _missing)
         with graph_database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation()
@@ -2147,7 +2151,9 @@ class TestGraphIdentities:
         """A second caller assignment becomes current and reruns only graph links."""
         first = protomol.StereoMolGraph(symbols=["O", "H", "H"], bonds=[(0, 1), (0, 2)])
         # Water given as two fragments: O-H and H
-        second = protomol.StereoMolGraph(symbols=["O", "H", "H"], bonds=[(0, 1)])
+        second = protomol.StereoMolGraph(
+            symbols=["O", "H", "H"], bonds=[(0, 1)], spin=0
+        )
         with graph_database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation()
@@ -2167,11 +2173,12 @@ class TestGraphIdentities:
             assert [a.is_current for a in stp.graph_assignments] == [False, True, False]
             after = {link.identity.algorithm_name: link for link in stp.identity_links}
             assert set(after) == set(before)
-            for name in ("rdkit_inchi", "rdkit_inchi_conn", "rdkit_smiles"):
+            for name in ("rdkit_inchi@0", "rdkit_inchi_conn@0", "rdkit_smiles@0"):
                 assert after[name] is before[name]
                 assert after[name].graph_assignment_id is None
             assert (
-                after["hill_formula"].identity_id == before["hill_formula"].identity_id
+                after["hill_formula@0"].identity_id
+                == before["hill_formula@0"].identity_id
             )
             assert after["min_graph@0"].identity.value == protomol.canonical_json(
                 second
@@ -2188,7 +2195,9 @@ class TestGraphIdentities:
     ) -> None:
         """Of two caller assignments in one flush, the last added becomes current."""
         first = protomol.StereoMolGraph(symbols=["O", "H", "H"], bonds=[(0, 1), (0, 2)])
-        second = protomol.StereoMolGraph(symbols=["O", "H", "H"], bonds=[(0, 1)])
+        second = protomol.StereoMolGraph(
+            symbols=["O", "H", "H"], bonds=[(0, 1)], spin=0
+        )
         with graph_database.session() as session:
             stp = StationaryPointRow(
                 geometry=make_geometry_water(), calculation=make_calculation()
@@ -2223,6 +2232,108 @@ def make_epimer_point(
         )
 
     return _make
+
+
+_CH3_O2_SYMBOLS = ["C", "H", "H", "H", "O", "O"]
+_CH3_O2_COORDINATES = [
+    [0.0, 0.0, 0.0],
+    [1.08, 0.0, 0.0],
+    [-0.54, 0.935, 0.0],
+    [-0.54, -0.935, 0.0],
+    [5.0, 0.0, 0.0],
+    [6.21, 0.0, 0.0],
+]
+"""Methyl and O2, 5 A apart: a complex of two fragments."""
+
+_GRAPH_ALGORITHMS = {"pm_conn@0", "pm_low_t@0", "amchi_low_t@0", "min_graph@0"}
+
+
+def _ch3_o2_geometry(spin: int) -> GeometryRow:
+    """The CH3...O2 complex geometry with total `spin`."""
+    return GeometryRow(
+        symbols=_CH3_O2_SYMBOLS, coordinates=_CH3_O2_COORDINATES, charge=0, spin=spin
+    )
+
+
+class TestComplexes:
+    """A minimum whose geometry is a complex of several fragments."""
+
+    def test_perceived_when_fragment_spins_fit_one_way(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+    ) -> None:
+        """Quartet CH3...O2 is perceived as doublet CH3 and triplet O2."""
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=_ch3_o2_geometry(spin=3), calculation=make_calculation()
+            )
+            session.add(stp)
+            session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.source == GraphSource.PERCEIVED
+            assert isinstance(stp.graph, protomol.StereoMolGraph)
+            assert stp.graph.fragments == (
+                protomol.Fragment(atoms=(0, 1, 2, 3), charge=0, spin=1),
+                protomol.Fragment(atoms=(4, 5), charge=0, spin=2),
+            )
+            assert {i.algorithm.name for i in _identities(stp)} >= _GRAPH_ALGORITHMS
+
+    def test_ambiguous_fragment_spins_skip_graph_identities(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+    ) -> None:
+        """Doublet CH3...O2 fits singlet or triplet O2: no graph, with a warning."""
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=_ch3_o2_geometry(spin=1), calculation=make_calculation()
+            )
+            session.add(stp)
+            with pytest.warns(IdentityGenerationWarning, match="no graph perceived"):
+                session.commit()
+
+            [assignment] = stp.graph_assignments
+            assert assignment.source == GraphSource.PERCEIVED
+            assert assignment.graph is None
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert "fragments" in assignment.check_details["perception"]
+            assert _graph_identity_names(stp) == set()
+            assert set(_builtin_values(stp)) == {
+                "rdkit_inchi_conn@0",
+                "rdkit_inchi@0",
+                "rdkit_smiles@0",
+                "hill_formula@0",
+            }
+
+    def test_caller_assigned_fragments_give_graph_identities(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+    ) -> None:
+        """A caller who knows the fragment spins assigns the graph; it is used."""
+        gra = protomol.StereoMolGraph(
+            symbols=_CH3_O2_SYMBOLS,
+            bonds=[(0, 1), (0, 2), (0, 3), (4, 5)],
+            fragments=[
+                protomol.Fragment(atoms=(0, 1, 2, 3), charge=0, spin=1),
+                protomol.Fragment(atoms=(4, 5), charge=0, spin=0),
+            ],
+        )
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=_ch3_o2_geometry(spin=1), calculation=make_calculation()
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=gra)
+            session.add(assignment)
+            session.commit()
+
+            assert stp.graph == gra
+            assert {i.algorithm.name for i in _identities(stp)} >= _GRAPH_ALGORITHMS
+            for name in _GRAPH_ALGORITHMS:
+                link = _link_for_algorithm(stp, name)
+                assert link.graph_assignment_id == assignment.id
 
 
 class TestStereoCorrections:
@@ -2477,6 +2588,7 @@ class TestConnectivityCorrections:
             assert stp.graph == protomol.MolGraph(
                 symbols=plain.symbols,
                 bonds=sorted(set(plain.bonds) - {(2, 8)}),
+                spin=0,
             )
 
     def test_forced_graph_gets_perceived_correction(
@@ -2502,12 +2614,12 @@ class TestConnectivityCorrections:
                 set(_ETHANOL_FROM_SMILES.bonds) - {(2, 8)}
             )
 
-    def test_borderline_bond_is_marked_not_corrected(
+    def test_bond_near_the_cutoff_agrees(
         self,
         graph_database: Database,
         make_ethanol_point: Callable[..., StationaryPointRow],
     ) -> None:
-        """A bond just past the cutoff marks the graph, which stays current."""
+        """A bond just past the cutoff, within the margin, agrees with the graph."""
         with graph_database.session() as session:
             stp = make_ethanol_point(1.35)
             session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
@@ -2515,20 +2627,15 @@ class TestConnectivityCorrections:
 
             [assignment] = stp.graph_assignments
             assert assignment.is_current
-            assert assignment.check == GraphCheck.INCONSISTENT
-            assert assignment.check_details == {
-                "connectivity": {
-                    "borderline_missing_bonds": [[2, 8]],
-                    "fragments": [[0, 1, 2, 3, 4, 5, 6, 7], [8]],
-                }
-            }
+            assert assignment.check == GraphCheck.CONSISTENT
+            assert assignment.check_details == {}
 
     def test_charged_split_is_marked_not_corrected(
         self,
         graph_database: Database,
         make_ethanol_point: Callable[..., StationaryPointRow],
     ) -> None:
-        """A charged geometry that splits keeps its graph: no place for the charge."""
+        """A charged geometry that splits fails perception: marked with the error."""
         with graph_database.session() as session:
             stp = make_ethanol_point(3.0, charge=1, spin=1)
             session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
@@ -2542,6 +2649,9 @@ class TestConnectivityCorrections:
                 [0, 1, 2, 3, 4, 5, 6, 7],
                 [8],
             ]
+            assert (
+                "carries charge 1" in assignment.check_details["connectivity"]["error"]
+            )
 
     def test_failed_perception_is_marked_not_corrected(
         self,
@@ -2568,12 +2678,12 @@ class TestConnectivityCorrections:
                 "GraphError: no Lewis structure"
             )
 
-    def test_saddle_point_is_not_compared(
+    def test_conformational_saddle_point_is_marked_not_corrected(
         self,
         graph_database: Database,
         make_ethanol_point: Callable[..., StationaryPointRow],
     ) -> None:
-        """A saddle point's species graph is never connectivity-checked."""
+        """A saddle point's species graph with a severed bond is only marked."""
         with graph_database.session() as session:
             stp = make_ethanol_point(3.0, order=1)
             session.add(GraphAssignmentRow(stationary=stp, graph=_ETHANOL_FROM_SMILES))
@@ -2581,7 +2691,13 @@ class TestConnectivityCorrections:
 
             [assignment] = stp.graph_assignments
             assert assignment.is_current
-            assert "connectivity" not in assignment.check_details
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details == {
+                "connectivity": {
+                    "missing_bonds": [[2, 8]],
+                    "fragments": [[0, 1, 2, 3, 4, 5, 6, 7], [8]],
+                }
+            }
 
     def test_stereo_correction_yields_to_connectivity(
         self,
@@ -2599,6 +2715,7 @@ class TestConnectivityCorrections:
                 bonds=[b for b in gra.bonds if b != oh],
                 atom_stereo=gra.atom_stereo,
                 bond_stereo=gra.bond_stereo,
+                spin=gra.spin,
             )
             original = GraphAssignmentRow(stationary=stp, graph=broken)
             session.add(original)
@@ -2629,6 +2746,7 @@ _H2_LOSS_GRAPH = protomol.ReactionGraph(
     ],
     breaking=[(0, 6), (2, 4)],
     forming=[(4, 6)],
+    spin=0,
 )
 """H2 loss from C0 and C2, which the `ts_point` geometry doesn't fit.
 
@@ -2636,8 +2754,8 @@ H4 and H6 are not among each other's nearest atoms, and C2-H4 is a full bond.
 """
 
 
-class TestReactionGraphCheck:
-    """A reaction graph is checked against its saddle point's geometry."""
+class TestSaddlePointConnectivity:
+    """A saddle point's reaction graph is checked for connectivity, never corrected."""
 
     def test_consistent_ts_marks_assignment_consistent(
         self,
@@ -2661,13 +2779,13 @@ class TestReactionGraphCheck:
             assert assignment.check_details == {}
             assert stp.graph == rxn
 
-    def test_distant_forming_bond_marks_assignment_inconsistent(
+    def test_wrong_reaction_graph_marks_assignment_inconsistent(
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
         ts_point: tuple[Geometry, protomol.ReactionGraph],
     ) -> None:
-        """A forming-bond partner not among the nearest atoms is flagged, not raised."""
+        """A graph whose bonds the TS geometry contradicts is flagged, not raised."""
         geo, _ = ts_point
         with graph_database.session() as session:
             stp = StationaryPointRow(
@@ -2685,14 +2803,48 @@ class TestReactionGraphCheck:
             assert assignment.is_current
             assert assignment.graph == _H2_LOSS_GRAPH
             assert assignment.check == GraphCheck.INCONSISTENT
+            # C2-H6 is a full bond (1.05 times the radius sum); H4-H6 is 2.7 times
             assert assignment.check_details == {
-                "reaction": {
-                    "distant_forming_bonds": [[4, 6]],
-                    "unstretched_breaking_bonds": [[2, 4]],
+                "connectivity": {
+                    "extra_bonds": [[2, 6]],
+                    "distant_reacting_bonds": [[4, 6]],
                 }
             }
             stmt = query.graph_assignments(check=GraphCheck.INCONSISTENT)
             assert session.exec(stmt).all() == [assignment]
+
+    def test_severed_spectator_bond_is_marked_not_corrected(
+        self,
+        graph_database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        ts_point: tuple[Geometry, protomol.ReactionGraph],
+    ) -> None:
+        """A TS whose spectator C1-H7 is severed is marked; nothing is corrected."""
+        geo, rxn = ts_point
+        coords = np.array(geo.coordinates)
+        away = coords[7] - coords[1]
+        coords[7] += 3.0 * away / np.linalg.norm(away)
+        with graph_database.session() as session:
+            stp = StationaryPointRow(
+                geometry=GeometryRow(
+                    **geo.model_dump(exclude={"coordinates"}), coordinates=coords
+                ),
+                calculation=make_calculation(),
+                order=1,
+            )
+            assignment = GraphAssignmentRow(stationary=stp, graph=rxn)
+            session.add(assignment)
+            session.commit()
+
+            assert stp.graph_assignments == [assignment]
+            assert assignment.is_current
+            assert assignment.check == GraphCheck.INCONSISTENT
+            assert assignment.check_details == {
+                "connectivity": {
+                    "missing_bonds": [[1, 7]],
+                    "fragments": [[0, 1, 2, 3, 4, 5, 6, 8, 9], [7]],
+                }
+            }
 
     def test_geometry_change_rechecks_current_assignment(
         self,
@@ -2725,17 +2877,18 @@ class TestReactionGraphCheck:
             assert stp.graph_assignments == [assignment]
             assert assignment.is_current
             assert assignment.check == GraphCheck.INCONSISTENT
-            assert assignment.check_details["reaction"] == {
-                "severed_breaking_bonds": [[0, 6]]
+            # C0-H6 and C2-H6 are now 3.6 and 2.9 times the radius sum
+            assert assignment.check_details["connectivity"] == {
+                "distant_reacting_bonds": [[0, 6], [2, 6]]
             }
 
-    def test_caller_with_stereo_correction_is_reaction_checked(
+    def test_caller_with_stereo_correction_is_connectivity_checked(
         self,
         graph_database: Database,
         make_calculation: Callable[[], CalculationRow],
         ts_point: tuple[Geometry, protomol.ReactionGraph],
     ) -> None:
-        """A caller's graph keeps its own reaction findings next to its correction's."""
+        """A caller's graph keeps its connectivity findings next to its correction's."""
         geo, rxn = ts_point
         # Pull H6 2 Å further from C2, severing the breaking bond C0-H6
         coords = np.array(geo.coordinates)
@@ -2759,9 +2912,12 @@ class TestReactionGraphCheck:
             _, correction = stp.graph_assignments
             assert correction.is_current
             assert correction.corrects is caller
-            reaction = {"severed_breaking_bonds": [[0, 6]]}
-            assert caller.check_details == {"stereo": [1], "reaction": reaction}
-            assert correction.check_details == {"reaction": reaction}
+            connectivity = {"distant_reacting_bonds": [[0, 6], [2, 6]]}
+            assert caller.check_details == {
+                "connectivity": connectivity,
+                "stereo": [1],
+            }
+            assert correction.check_details == {"connectivity": connectivity}
 
 
 def _reversed_identity_fn(
@@ -2831,7 +2987,7 @@ class TestIdentityResult:
             assert "bad_map@1" not in names
             assert link.identity.algorithm_cache is None
             # A plain-string identity has neither
-            formula = _link_for_algorithm(stp, "hill_formula")
+            formula = _link_for_algorithm(stp, "hill_formula@0")
             assert formula.atom_map is None
             assert formula.algorithm_cache is None
 
@@ -2851,9 +3007,9 @@ class TestIdentityResult:
             session.add(stp)
             session.commit()
 
-            link = _link_for_algorithm(stp, "hill_formula")
+            link = _link_for_algorithm(stp, "hill_formula@0")
             link.atom_map = atom_map
-            with pytest.raises(ValueError, match=f"'hill_formula'.*{stp.id}"):
+            with pytest.raises(ValueError, match=f"'hill_formula@0'.*{stp.id}"):
                 session.flush()
             session.rollback()
 
@@ -2880,11 +3036,13 @@ class TestPersistedSiblingIdentities:
             session.commit()
 
             # Replace the canonical SMILES with an equivalent, non-canonical one
-            smiles_link = _link_for_algorithm(stp1, "rdkit_smiles")
+            smiles_link = _link_for_algorithm(stp1, "rdkit_smiles@0")
             stp1.identity_links.remove(smiles_link)
             stp1.identity_links.append(
                 IdentityStationaryLink(
-                    identity=IdentityRow(algorithm_name="rdkit_smiles", value="[H]O[H]")
+                    identity=IdentityRow(
+                        algorithm_name="rdkit_smiles@0", value="[H]O[H]"
+                    )
                 )
             )
             session.commit()
@@ -2893,7 +3051,7 @@ class TestPersistedSiblingIdentities:
             session.add(stp2)
             session.commit()
 
-            assert _identity_for_algorithm(stp2, "rdkit_smiles").value == "[H]O[H]"
+            assert _identity_for_algorithm(stp2, "rdkit_smiles@0").value == "[H]O[H]"
 
 
 def _failing_hash_fn(
