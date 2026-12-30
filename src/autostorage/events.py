@@ -98,6 +98,10 @@ _MODEL_HASH_ERRORS = (TypeError, ValueError, NotImplementedError)
 # Model hash values must be shorter than this (portable as an indexed VARCHAR).
 MAX_MODEL_HASH_LENGTH = 255
 
+# Atoms closer than this (Angstrom) are taken for an error. The shortest bond, H2, is
+# 0.74 Angstrom, so this leaves room for compressed structures.
+MIN_ATOM_DISTANCE = 0.1
+
 
 def create_identity_algorithms(session: Session) -> None:
     """Create or update a row for every registered identity algorithm."""
@@ -220,6 +224,21 @@ def verify_step_no_barrierless_self_reaction(
         raise ValueError(msg)
 
 
+# Registered before the listeners that compute something from the geometries
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_geometry_coordinates_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Verify that new or changed geometries have finite, distinct atom positions."""
+    for geo_row in _pending(session, GeometryRow):
+        problem = _coordinates_problem(geo_row)
+        if problem is not None:
+            msg = f"GeometryRow {geo_row.id} {problem}"
+            raise ValueError(msg)
+
+
 @event.listens_for(AutostorageSession, "before_flush")
 def verify_stage_points_before_flush(
     session: Session,
@@ -311,7 +330,7 @@ def verify_property_values_before_flush(
     """Convert property values to their kind's native units and dtype, and validate.
 
     A `pint.Quantity` is converted to the kind's units; other values are assumed
-    to be in those units already.
+    to be in those units already. NaN and infinite values are rejected.
     """
     for obj in _pending(session, PropertyValueRow):
         name = _property_kind_name(obj)
@@ -332,6 +351,9 @@ def verify_property_values_before_flush(
             raise ValueError(msg) from err
         if not prop_kind.validation_fn(value, geo_row):
             msg = f"{where} does not match the expected shape."
+            raise ValueError(msg)
+        if not np.isfinite(value).all():
+            msg = f"{where} has NaN or infinite values."
             raise ValueError(msg)
         obj.value = value
 
@@ -699,6 +721,22 @@ def _composition_difference(
     }
     diffs["charge"] = charge - ref_charge
     return ", ".join(f"{key}: {diff:+d}" for key, diff in diffs.items() if diff)
+
+
+def _coordinates_problem(geo_row: GeometryRow) -> str | None:
+    """Return what is wrong with a geometry's coordinates, if anything."""
+    coordinates = np.asarray(geo_row.coordinates)
+    if not np.isfinite(coordinates).all():
+        return "has NaN or infinite coordinates."
+    for i, position in enumerate(coordinates[:-1]):
+        distances = np.linalg.norm(coordinates[i + 1 :] - position, axis=1)
+        j = int(distances.argmin())
+        if distances[j] < MIN_ATOM_DISTANCE:
+            return (
+                f"has atoms {i} and {i + 1 + j} only {distances[j]:.3f} Å apart "
+                f"(the minimum is {MIN_ATOM_DISTANCE} Å)."
+            )
+    return None
 
 
 def _property_kind_name(obj: PropertyValueRow) -> str | None:
