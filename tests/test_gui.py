@@ -169,12 +169,12 @@ class TestPointNames:
 
     def test_not_available(self, mixed_path: Path) -> None:
         """A point without the identity is N/A with its formula."""
-        texts = self.texts(mixed_path, "rdkit_smiles@0")
+        texts = self.texts(mixed_path, "rdkit_smiles@1")
         assert {"CCO", "COC", "N/A (CH4O)"} <= texts
 
     def test_charge(self, mixed_path: Path) -> None:
         """Hill formulas show the charge, which the stored identity lacks."""
-        texts = self.texts(mixed_path, "hill_formula@0")
+        texts = self.texts(mixed_path, "hill_formula@1")
         assert texts == {"C2H6O", "CH4O", "H3O+"}
 
     def test_graphs(self, db_path: Path) -> None:
@@ -186,18 +186,18 @@ class TestPointNames:
     def test_labels(self, mixed_path: Path) -> None:
         """The names are used in the labels of other tables."""
         data = read_all(mixed_path)
-        labels = build_labels(data, point_names(data, "hill_formula@0"))
+        labels = build_labels(data, point_names(data, "hill_formula@1"))
         assert set(labels["stage"].values()) == {"C2H6O"}
 
     def test_coverage(self, mixed_path: Path) -> None:
         """Coverage counts the points with each identity."""
         coverage = algorithm_coverage(read_all(mixed_path))
-        assert coverage["hill_formula@0"] == 4
-        assert coverage["rdkit_smiles@0"] == 3
+        assert coverage["hill_formula@1"] == 4
+        assert coverage["rdkit_smiles@1"] == 3
 
     def test_filter(self, mixed_path: Path) -> None:
         """Entries count their points, and any selected one matches."""
-        algorithm = "rdkit_smiles@0"
+        algorithm = "rdkit_smiles@1"
         names = list(point_names(read_all(mixed_path), algorithm).values())
         entries = filter_entries(names, algorithm)
         assert entries[ANY_IDENTITY] == "Any identity (3)"
@@ -299,13 +299,13 @@ class TestTablesPage:
         at = self.run(monkeypatch, mixed_path, table="stationary_point")
         at.multiselect(key="identities").select("rdkit_smiles: CCO").run()
         assert len(at.dataframe[0].value) == 1
-        at.selectbox(key="algorithm").select("rdkit_smiles@0").run()
+        at.selectbox(key="algorithm").select("rdkit_smiles@1").run()
         assert not at.exception
         assert at.multiselect(key="identities").value == []
         labels = at.dataframe[0].value["label"]
         assert len(labels) == 4
         assert sum(label.startswith("N/A (CH4O) order-1") for label in labels) == 1
-        assert at.query_params["algorithm"] == "rdkit_smiles@0"
+        assert at.query_params["algorithm"] == "rdkit_smiles@1"
 
     def test_algorithm_from_url(
         self, monkeypatch: pytest.MonkeyPatch, db_path: Path
@@ -313,7 +313,7 @@ class TestTablesPage:
         """The algorithm is read from the URL, and an unknown one is ignored."""
         monkeypatch.setenv(DB_ENV, str(db_path))
         for name, expected in (
-            ("hill_formula@0", "hill_formula@0"),
+            ("hill_formula@1", "hill_formula@1"),
             ("no", "Automatic"),
         ):
             at = AppTest.from_file(str(APP), default_timeout=30).run()
@@ -371,6 +371,16 @@ class TestTablesPage:
             session.commit()
         at.run()
         assert len(at.dataframe[0].value) == 2
+
+    def test_other_schema_version(
+        self, monkeypatch: pytest.MonkeyPatch, db_path: Path
+    ) -> None:
+        """A file without a schema version opens, with a warning."""
+        assert not self.run(monkeypatch, db_path).warning
+        with Database(db_path) as db, db.engine.begin() as connection:
+            connection.exec_driver_sql("PRAGMA user_version = 0")
+        (warning,) = self.run(monkeypatch, db_path).warning
+        assert "no schema version" in warning.value
 
     def test_no_database(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Without a database the page says how to start it."""

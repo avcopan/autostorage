@@ -41,7 +41,7 @@ from autostorage.models import (
 )
 
 APP = Path(cli.__file__).with_name("app.py")
-SMILES = "rdkit_smiles@0"
+SMILES = "rdkit_smiles@1"
 ETHANOLS = 12  # conformers, enough for two pages
 
 

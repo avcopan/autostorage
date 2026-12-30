@@ -35,7 +35,7 @@ NO_IDENTITY = "N/A (any)"
 """Filter entries for the points with and without an identity."""
 
 # Identity algorithms to name a stationary point by, in order of preference, by name
-# without the version (`rdkit_smiles@0` is `rdkit_smiles`)
+# without the version (`rdkit_smiles@1` is `rdkit_smiles`)
 NAMING_ALGORITHMS = ("rdkit_smiles", "amchi_low_t")
 
 GRAPH_TYPES = (

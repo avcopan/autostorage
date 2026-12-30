@@ -2,7 +2,7 @@
 
 from . import domain, events, identity, model_hash, query, types
 from ._version import __version__
-from .database import Database
+from .database import SCHEMA_VERSION, Database, SchemaVersionError
 from .domain import Calculation, Model
 from .events import (
     AutostorageSession,
@@ -69,6 +69,7 @@ from .property import (
 from .types import AxisKind, GraphCheck, GraphSource, IdentityKind, ModelHashKind, Role
 
 __all__ = [
+    "SCHEMA_VERSION",
     "AutostorageSession",
     "AxisKind",
     "Calculation",
@@ -106,6 +107,7 @@ __all__ = [
     "PropertyValidationProtocol",
     "PropertyValueRow",
     "Role",
+    "SchemaVersionError",
     "StageRow",
     "StageStationaryLink",
     "StationaryOrderWarning",

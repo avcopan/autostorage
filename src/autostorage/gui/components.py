@@ -9,7 +9,7 @@ from typing import Any, Literal
 import protomol
 import streamlit as st
 
-from .database import DB_ENV, Record, read_all, single_key, tables
+from .database import DB_ENV, Record, read_all, schema_warning, single_key, tables
 from .drawing import graph_svg
 from .labels import (
     Labels,
@@ -56,6 +56,7 @@ class OpenDatabase:
     labels: Labels
     structures: dict[Any, Structure]
     reactions: dict[Any, Reaction]
+    schema_warning: str | None
 
 
 def open_database() -> OpenDatabase:
@@ -402,6 +403,7 @@ def _load(path: str, modified: tuple[int, ...]) -> OpenDatabase:
         labels=labels,
         structures=structures,
         reactions=build_reactions(data, structures, labels),
+        schema_warning=schema_warning(path),
     )
 
 

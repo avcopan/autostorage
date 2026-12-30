@@ -1,5 +1,8 @@
 """Database module tests."""
 
+import hashlib
+import json
+import sqlite3
 import tempfile
 import uuid
 from collections.abc import Callable, Generator, Iterable
@@ -7,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlmodel import SQLModel, select
@@ -18,7 +22,7 @@ from autostorage import (
     PropertyKindRegistry,
     events,
 )
-from autostorage.database import Database
+from autostorage.database import SCHEMA_VERSION, Database, SchemaVersionError
 from autostorage.models import (
     CalculationGeometryLink,
     CalculationRow,
@@ -219,3 +223,81 @@ class TestDatabaseReopen:
         with Database(path):
             pass
         assert path.exists()
+
+
+class TestSchemaVersion:
+    """Tests for the schema version stamped in each file."""
+
+    @staticmethod
+    def stamp(path: Path, version: int) -> None:
+        """Set the schema version of a file."""
+        with sqlite3.connect(path) as connection:
+            connection.execute(f"PRAGMA user_version = {version}")
+        connection.close()
+
+    def test_new_file_is_stamped(self, db_path: Path) -> None:
+        """A new file has the current version, and opens again."""
+        Database(db_path).close()
+        connection = sqlite3.connect(db_path)
+        assert connection.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+        connection.close()
+        Database(db_path).close()
+
+    @pytest.mark.parametrize(
+        ("version", "found"),
+        [(0, "no schema version"), (SCHEMA_VERSION + 1, "schema version 2")],
+    )
+    def test_other_version_raises(
+        self, db_path: Path, version: int, found: str
+    ) -> None:
+        """A file with another version, or none, is refused and not changed."""
+        Database(db_path).close()
+        self.stamp(db_path, version)
+        before = db_path.read_bytes()
+        with pytest.raises(SchemaVersionError, match=found):
+            Database(db_path)
+        assert db_path.read_bytes() == before
+
+    def test_reopen_while_writing(self, db_path: Path) -> None:
+        """An existing file opens while another connection holds the write lock."""
+        Database(db_path).close()
+        writer = sqlite3.connect(db_path)
+        writer.execute("BEGIN IMMEDIATE")
+        Database(db_path).close()
+        writer.close()
+
+    def test_other_program_raises(self, db_path: Path) -> None:
+        """Another program's SQLite file is refused, and gets no tables."""
+        with sqlite3.connect(db_path) as connection:
+            connection.execute("CREATE TABLE other (id INTEGER)")
+        connection.close()
+        before = db_path.read_bytes()
+        with pytest.raises(SchemaVersionError):
+            Database(db_path)
+        assert db_path.read_bytes() == before
+
+    def test_schema_is_unchanged(self) -> None:
+        """The tables are those of `SCHEMA_VERSION`.
+
+        If this fails, raise `SCHEMA_VERSION` if older files can't be used with the new
+        tables, then update the digest.
+        """
+        dialect = sqlite.dialect()
+        tables = {
+            table.name: sorted(
+                [
+                    column.name,
+                    column.type.compile(dialect),
+                    bool(column.nullable),
+                    column.primary_key,
+                    sorted(key.target_fullname for key in column.foreign_keys),
+                ]
+                for column in table.columns
+            )
+            for table in SQLModel.metadata.sorted_tables
+        }
+        digest = hashlib.sha256(json.dumps(tables, sort_keys=True).encode()).hexdigest()
+        assert (SCHEMA_VERSION, digest) == (
+            1,
+            "e1937a97ef47a676cc86366542edb410662d29fe112943aff7b7617c2d7e5f7b",
+        )

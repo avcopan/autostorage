@@ -9,6 +9,7 @@ from sqlalchemy.pool import NullPool
 from sqlmodel import SQLModel
 
 from .. import models  # noqa: F401  (registers every table on `SQLModel.metadata`)
+from ..database import schema_problem
 
 Record = dict[str, Any]
 """One table row's values by column name (a plain dict, not an ORM row)."""
@@ -42,6 +43,16 @@ def read_all(path: str | Path) -> dict[str, list[Record]]:
             return data
     finally:
         engine.dispose()
+
+
+def schema_warning(path: str | Path) -> str | None:
+    """Return a warning if the database at `path` has another schema version."""
+    engine = read_only_engine(path)
+    try:
+        problem = schema_problem(engine)
+    finally:
+        engine.dispose()
+    return problem and f"This page may be incomplete or wrong: {problem}"
 
 
 def read_only_engine(path: str | Path) -> Engine:

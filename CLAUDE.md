@@ -41,6 +41,8 @@ The user guide is in `user_guide/`, and `.claude/skills/` comes from the copier 
 - A trajectory's `ndim` is inferred from its geometry indices if unset.
 - Trajectory axes (`TrajectoryAxisRow`) are validated, and missing `GeometryTrajectoryLink.values` of distance/angle/dihedral axes are measured with autogeom (quantities are converted to the axis's units).
 
+`Database` stamps new files with `SCHEMA_VERSION` (`PRAGMA user_version`) and raises a `SchemaVersionError` for a file with another version or none, before writing to it; the GUI only warns. Raise the version with any change that makes older files unreadable: `tests/test_database.py::TestSchemaVersion::test_schema_is_unchanged` fails when the tables change.
+
 Nothing commits automatically: call `session.commit()`.
 Arrays are stored zlib-compressed by `CompressedArrayTypeDecorator` (float64, but float32 for Hessians), and `IdentityStationaryLink.algorithm_cache` and `IdentityRow.algorithm_cache` as zlib-compressed JSON by `CompressedJSONTypeDecorator`.
 Deleting a row deletes its link rows and the data that needs it (a model's calculations and hash links; a geometry's or calculation's properties and stationary points; a point's identity and stage links and graph assignments; a stage's links; a calculation's validations), but not geometries, stages, steps, identities, or model hashes.
