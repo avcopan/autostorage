@@ -30,7 +30,7 @@ The layers are strict and enforced by import-linter. A module may import from lo
 - **Listeners**: register session-level listeners on `AutostorageSession`, never on the global `Session` class. Use mapper-level `before_insert`/`before_update` only to modify the target's own columns. Anything that touches another row must run in a session `before_flush` listener. Autoflush is off inside `before_flush`, so cache pending rows per flush (see `_IdentityFlushContext`).
 - **Persistence models** are SQLModel `table=True` classes with a `Row` suffix (`GeometryRow`). Domain models (`autogeom.Geometry`, `IdentityAlgorithm`) have no suffix. Link tables are named `<EntityA><EntityB>Link`, alphabetically.
 - Query with `session.exec(select(...))`, not the legacy `session.query(...)`.
-- Schema changes are not migrated (pre-alpha). Call out breaking schema changes in the CHANGELOG.
+- Schema changes are not migrated. A change that makes older files unreadable, or read differently, raises `SCHEMA_VERSION` (`database.py`) and is called out in the CHANGELOG.
 - Keep `__all__` sorted, and expose the public API in `autostorage/__init__.py`.
 
 ## Code style

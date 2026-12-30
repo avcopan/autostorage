@@ -79,6 +79,12 @@ with db.session() as session:
 
 For more details on session usage, querying, transaction control, and advanced patterns, see the [SQLAlchemy Session documentation](https://docs.sqlalchemy.org/en/21/orm/session_basics.html).
 
+## Schema Version
+
+Every file records the version of the schema it was written with (`autostorage.SCHEMA_VERSION`, stored as SQLite's `user_version`).
+Opening a file with another version, or one from before files had a version, raises a `SchemaVersionError` and leaves the file as it was.
+There are no migrations: open the file with the autostorage release that wrote it, or rebuild it.
+
 ## Closing the Database
 
 When finished with a database, dispose of the connection pool:
