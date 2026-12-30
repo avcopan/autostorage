@@ -46,14 +46,18 @@ def point_path(tmp_path: Path) -> Path:
 
 
 def open_page(monkeypatch: pytest.MonkeyPatch, path: Path, table: str) -> AppTest:
-    """Open a table's current (or only) record."""
-    records = read_all(path)[table]
-    index = next(i for i, r in enumerate(records) if r.get("is_current", True))
+    """Open the page of the table's only record: a structure in 2D, or a raw record."""
     monkeypatch.setenv(DB_ENV, str(path))
-    at = AppTest.from_file(str(APP), default_timeout=30)
-    at.session_state.table = table
-    at.session_state.focus = {table: index}
-    at.session_state.point_view = "2D"
+    (record,) = read_all(path)[table]
+    is_point = table == "stationary_point"
+    at = AppTest.from_file(str(APP), default_timeout=30).run()
+    at.switch_page(f"app_pages/{'structure' if is_point else 'tables'}.py")
+    if is_point:
+        at.query_params["id"] = str(record["id"])
+        at.session_state.point_view = "2D"
+    else:
+        at.query_params["table"] = table
+        at.query_params["record"] = str(record["id"])
     at.run()
     assert not at.exception
     return at
@@ -123,7 +127,7 @@ def test_point_page_switches_view(
     """A stationary point is shown in 3D or in 2D, not both."""
     at = open_page(monkeypatch, point_path, "stationary_point")
     assert (len(at.get("iframe")), len(at.get("image"))) == (0, 1)
-    at.selectbox(key="point_view").set_value("3D").run()
+    at.segmented_control(key="point_view").set_value("3D").run()
     assert not at.exception
     assert (len(at.get("iframe")), len(at.get("image"))) == (1, 0)
 
@@ -146,5 +150,5 @@ def test_page_without_graph(
     """A point without a graph says so."""
     edit_database(point_path, "DELETE FROM graph_assignment")
     at = open_page(monkeypatch, point_path, table)
-    assert "it has no graph" in at.info[0].value
+    assert any("it has no graph" in info.value for info in at.info)
     assert not at.get("image")

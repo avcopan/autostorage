@@ -78,7 +78,7 @@ def point_names(
     """
     formulas = _formulas(data)
     charges = {r["id"]: _charge(r) for r in data.get("geometry", [])}
-    identities = _identities(data)
+    identities = identities_by_point(data)
     names = {}
     for record in data.get("stationary_point", []):
         formula = formulas.get(record["geometry_id"], "?")
@@ -103,9 +103,25 @@ def point_names(
     return names
 
 
+def identities_by_point(
+    data: Mapping[str, Sequence[Record]],
+) -> defaultdict[Any, dict[str, str]]:
+    """Return each stationary point's identity values by algorithm, by point ID."""
+    records = {r["id"]: r for r in data.get("identity", [])}
+    identities: defaultdict[Any, dict[str, str]] = defaultdict(dict)
+    for link in data.get("identity_stationary_link", []):
+        identity = records.get(link["identity_id"])
+        if identity is not None:
+            values = identities[link["stationary_id"]]
+            values[identity["algorithm_name"]] = identity["value"]
+    return identities
+
+
 def algorithm_coverage(data: Mapping[str, Sequence[Record]]) -> dict[str, int]:
     """Return each identity algorithm with how many points have its identity."""
-    counts = Counter(name for values in _identities(data).values() for name in values)
+    counts = Counter(
+        name for values in identities_by_point(data).values() for name in values
+    )
     return {
         record["name"]: counts[record["name"]]
         for record in data.get("identity_algorithm", [])
@@ -246,6 +262,11 @@ def truncate_middle(text: str, size: int = MAX_NAME) -> str:
     return f"{text[: size - 1 - tail]}…{text[-tail:]}"
 
 
+def short_identity(value: str) -> str:
+    """Return an identity value short enough for a title: JSON (a graph) as a hash."""
+    return f"#{_short_hash(value)}" if value.startswith("{") else truncate_middle(value)
+
+
 def escape_markdown(text: str) -> str:
     r"""Return `text` for a Markdown field, where a SMILES could be read as a link.
 
@@ -261,9 +282,8 @@ def _short_hash(value: str) -> str:
 
 def _identity_text(value: str, formula: str) -> str:
     """Return an identity as a name: JSON (a graph) as the formula and a hash."""
-    if value.startswith("{"):
-        return f"{formula} #{_short_hash(value)}"
-    return truncate_middle(value)
+    text = short_identity(value)
+    return f"{formula} {text}" if value.startswith("{") else text
 
 
 def _charge(record: Record) -> str:
@@ -283,20 +303,6 @@ def _formulas(data: Mapping[str, Sequence[Record]]) -> dict[Any, str]:
             continue
         formulas[record["id"]] = formula + _charge(record)
     return formulas
-
-
-def _identities(
-    data: Mapping[str, Sequence[Record]],
-) -> defaultdict[Any, dict[str, str]]:
-    """Return each stationary point's identity values by algorithm, by point ID."""
-    records = {r["id"]: r for r in data.get("identity", [])}
-    identities: defaultdict[Any, dict[str, str]] = defaultdict(dict)
-    for link in data.get("identity_stationary_link", []):
-        identity = records.get(link["identity_id"])
-        if identity is not None:
-            values = identities[link["stationary_id"]]
-            values[identity["algorithm_name"]] = identity["value"]
-    return identities
 
 
 class _Context:
