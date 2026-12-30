@@ -97,6 +97,17 @@ def test_graph_svg_numbers_atoms() -> None:
     assert "class='note'" in numbered
 
 
+def test_graph_svg_transparent_keeps_the_drawing() -> None:
+    """Only the white background is left out."""
+    graph = examples.species()
+    plain, transparent = graph_svg(graph), graph_svg(graph, transparent=True)
+    assert plain is not None
+    assert transparent is not None
+    assert "<rect" in plain
+    assert "<rect" not in transparent
+    assert transparent.count("<path") == plain.count("<path")
+
+
 def test_graph_svg_without_a_drawing(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed drawing is `None`, not an error."""
 

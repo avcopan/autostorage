@@ -7,7 +7,7 @@ from autogeom import Geometry
 from autogeom.view import view as geometry_view
 
 VIEW_HEIGHT = 220
-"""Default height of a view, in pixels."""
+"""Height of a stage's views, in pixels."""
 
 
 def geometry_html(
@@ -16,9 +16,9 @@ def geometry_html(
     bonds: Collection[tuple[int, int]] = (),
     *,
     label: bool = False,
-    height: int = VIEW_HEIGHT,
+    background: str = "white",
 ) -> str:
-    """Return a 3D view of a geometry that fills its container's width.
+    """Return a 3D view of a geometry that fills its iframe.
 
     Args:
         geo: Geometry.
@@ -26,16 +26,18 @@ def geometry_html(
         bonds: With `marked`, every bond of the geometry's graph. The others are drawn
             solid; without `marked`, the viewer finds the bonds by distance.
         label: If `True`, label atoms by index.
-        height: Height of the view, in pixels.
+        background: Color behind the geometry.
     """
-    view = py3Dmol.view(width="100%", height=height)
-    if not marked or not any(marked.values()):
-        return geometry_view(geo, view=view, label=label)._make_html()  # noqa: SLF001
-
-    dashed = {bond for group in marked.values() for bond in group}
-    # Given the bonds, the viewer doesn't draw its own over the dashed ones
-    view.addModel(_mol_block(geo, [b for b in bonds if b not in dashed]), "sdf")
-    view.setStyle({}, {"stick": {}, "sphere": {"scale": 0.3}})
+    view = py3Dmol.view(width="100%", height="100vh")
+    view.setBackgroundColor(background)
+    marked = {color: group for color, group in (marked or {}).items() if group}
+    if marked:
+        dashed = {bond for group in marked.values() for bond in group}
+        # Given the bonds, the viewer doesn't draw its own over the dashed ones
+        view.addModel(_mol_block(geo, [b for b in bonds if b not in dashed]), "sdf")
+        view.setStyle({}, {"stick": {}, "sphere": {"scale": 0.3}})
+    else:
+        geometry_view(geo, view=view)
     for color, group in marked.items():
         for i, j in group:
             start, end = (
@@ -63,7 +65,11 @@ def geometry_html(
                 },
                 {"index": i},
             )
-    return view._make_html()  # noqa: SLF001
+    # The zoom fits the height only, which crops the sides of a narrow view
+    view.zoomTo()
+    view.startjs += "viewer_UNIQUEID.zoom(Math.min(1, innerWidth / innerHeight));\n"
+    style = f"<style>body {{ margin: 0; background: {background}; }}</style>"
+    return style + view._make_html()  # noqa: SLF001
 
 
 def _mol_block(geo: Geometry, bonds: Collection[tuple[int, int]]) -> str:

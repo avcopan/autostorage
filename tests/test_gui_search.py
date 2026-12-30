@@ -231,6 +231,15 @@ class TestGeometrySvg:
         assert "nan" not in svg
 
 
+CARDS = [
+    "Structure",
+    "Calculation",
+    "Energies and properties",
+    "Identities",
+    "Reactions",
+]
+
+
 class TestPages:
     """The home, results, structure and reaction pages."""
 
@@ -295,6 +304,8 @@ class TestPages:
         for structure in structures[-8:]:
             at = self.run(monkeypatch, db_path, "structure", id=str(structure.id))
             assert structure.formula in at.header[0].value
+            headings = [heading.value for heading in at.subheader]
+            assert headings == CARDS
         at = self.run(monkeypatch, db_path, "reaction", id=str(reactions[0].id))
         assert at.header[0].value == "C2H6O ⇌ C2H6O"
         at = self.run(monkeypatch, db_path, "structure", id="no")

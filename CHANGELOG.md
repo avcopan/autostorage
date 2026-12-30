@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
-- **A temporary browser GUI**: `autostorage view my.db` searches a database read-only, by formula, SMILES, InChI, ID, method, basis or program. The results are pages of cards with filters: stationary points with a static 3D picture, their level of theory and energy, and reactions with their transition state. A structure's page has an interactive 3D view, its graph in 2D, and everything stored about it; a reaction's page draws its two sides beside the transition state, whose breaking and forming bonds are marked and compared with them. A raw view of every table shows references as readable labels. It needs the new `gui` extra (Streamlit), and `autostorage.gui` is a stopgap, not part of the API. `pixi run gui-demo-db demo.db` writes a demo database, and `--large` a big one.
+- **A temporary browser GUI**: `autostorage view my.db` searches a database read-only, by formula, SMILES, InChI, ID, method, basis or program. The results are pages of cards with filters: stationary points with a static 3D picture, their level of theory and energy, and reactions with their transition state. A structure's page keeps an interactive 3D view, or its graph in 2D, in sight beside cards of everything stored about it; a reaction's page draws its two sides beside the transition state, whose breaking and forming bonds are marked and compared with them. A raw view of every table shows references as readable labels. It needs the new `gui` extra (Streamlit), and `autostorage.gui` is a stopgap, not part of the API. `pixi run gui-demo-db demo.db` writes a demo database, and `--large` a big one.
 
 ## [0.0.30] - 2026-12-18
 ### Added
