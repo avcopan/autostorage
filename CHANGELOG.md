@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Fixed
+- Requires sqlmodel < 0.0.53: with later releases, storing any geometry fails with `NOT NULL constraint failed: geometry.hash`, so a fresh `pip install autostorage` could not store one.
 
 ## [0.0.30] - 2026-12-18
 ### Added

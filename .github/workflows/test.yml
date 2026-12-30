@@ -59,3 +59,20 @@ jobs:
       # CI has no ORCA, so the examples read the output files in the repository
       - name: Run the ORCA Python interface doctests and the examples
         run: pixi run -e dev pytest src/autostorage/opi tests/test_examples.py --no-cov
+
+  # What `pip install autostorage` gives: the built wheel with the newest dependencies from
+  # PyPI, not those in pixi.lock
+  test-install:
+    name: test (PyPI install)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: prefix-dev/setup-pixi@v0.11.2
+        with:
+          cache: true
+          environments: dev
+
+      - name: Run the README example in a clean environment
+        run: pixi run -e dev test-install

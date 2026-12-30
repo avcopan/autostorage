@@ -154,7 +154,7 @@ environments:
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.9-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.8-pyh4616a5c_0.conda
-      - conda_source: autostorage[fb45e2f2] @ .
+      - conda_source: autostorage[41b21398] @ .
   dev:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -426,7 +426,7 @@ environments:
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.9-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.8-pyh4616a5c_0.conda
-      - conda_source: autostorage[fb45e2f2] @ .
+      - conda_source: autostorage[41b21398] @ .
       - pypi: https://files.pythonhosted.org/packages/07/6c/aa3f2f849e01cb6a001cd8554a88d4c77c5c1a31c95bdf1cf9301e6d9ef4/defusedxml-0.7.1-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/15/d5/a8f9149b97cced9e1f4bff92ff0b6206120e2c853ae774d7020d6ecd8fa8/fqdn-1.6.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/1a/69/ee613f74085ca7103f79cd08d579c4f3177d1d26e5d3d9528d2d6536a707/nbformat-5.11.1-py3-none-any.whl
@@ -639,7 +639,7 @@ environments:
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.9-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.8-pyh4616a5c_0.conda
-      - conda_source: autostorage[fb45e2f2] @ .
+      - conda_source: autostorage[41b21398] @ .
   test:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -795,7 +795,7 @@ environments:
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.9-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.8-pyh4616a5c_0.conda
-      - conda_source: autostorage[fb45e2f2] @ .
+      - conda_source: autostorage[41b21398] @ .
   test-lowest:
     channels:
     - url: https://conda.anaconda.org/conda-forge/
@@ -952,7 +952,7 @@ environments:
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/amchi-0.0.2-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/autogeom-0.0.9-pyh4616a5c_0.conda
       - conda: https://repo.prefix.dev/avcopan/automech/noarch/protomol-0.0.8-pyh4616a5c_0.conda
-      - conda_source: autostorage[fb45e2f2] @ .
+      - conda_source: autostorage[41b21398] @ .
 packages:
 - conda: https://conda.anaconda.org/conda-forge/linux-64/_libgcc_mutex-0.1-conda_forge.tar.bz2
   sha256: fe51de6107f9edc7aa4f786a70f4a883943bc9d39b3bb7307c04c41410990726
@@ -1350,7 +1350,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/debugpy?source=compressed-mapping
+  - pkg:pypi/debugpy?source=hash-mapping
   run_exports: {}
   size: 2867179
   timestamp: 1793558444840
@@ -4721,7 +4721,7 @@ packages:
   license: BSD-2-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/wrapt?source=compressed-mapping
+  - pkg:pypi/wrapt?source=hash-mapping
   run_exports: {}
   size: 157827
   timestamp: 1793358807107
@@ -5113,8 +5113,7 @@ packages:
   depends:
   - python >=3.14
   license: Python-2.0
-  purls:
-  - pkg:pypi/backports-zstd?source=compressed-mapping
+  purls: []
   run_exports: {}
   size: 7663
   timestamp: 1792690550162
@@ -5786,7 +5785,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/httpcore2?source=compressed-mapping
+  - pkg:pypi/httpcore2?source=hash-mapping
   run_exports: {}
   size: 55805
   timestamp: 1792598507037
@@ -5887,7 +5886,7 @@ packages:
   license: Apache-2.0
   license_family: APACHE
   purls:
-  - pkg:pypi/importlib-metadata?source=compressed-mapping
+  - pkg:pypi/importlib-metadata?source=hash-mapping
   run_exports: {}
   size: 37627
   timestamp: 1792795043391
@@ -6379,7 +6378,7 @@ packages:
   license: Apache-2.0
   license_family: APACHE
   purls:
-  - pkg:pypi/opentelemetry-exporter-otlp-proto-http?source=compressed-mapping
+  - pkg:pypi/opentelemetry-exporter-otlp-proto-http?source=hash-mapping
   run_exports: {}
   size: 27425
   timestamp: 1792423023697
@@ -6628,7 +6627,7 @@ packages:
   license: MIT
   license_family: MIT
   purls:
-  - pkg:pypi/platformdirs?source=compressed-mapping
+  - pkg:pypi/platformdirs?source=hash-mapping
   run_exports: {}
   size: 96132
   timestamp: 1797287871736
@@ -7413,7 +7412,7 @@ packages:
   license: BSD-3-Clause
   license_family: BSD
   purls:
-  - pkg:pypi/starlette?source=compressed-mapping
+  - pkg:pypi/starlette?source=hash-mapping
   run_exports: {}
   size: 69246
   timestamp: 1792905759377
@@ -7753,7 +7752,7 @@ packages:
   run_exports: {}
   size: 128144
   timestamp: 1797643886107
-- conda_source: autostorage[fb45e2f2] @ .
+- conda_source: autostorage[41b21398] @ .
   variants:
     target_platform: noarch
   depends:
@@ -7765,7 +7764,7 @@ packages:
   - pydantic >=2.12
   - python *
   - python >=3.13
-  - sqlmodel >=0.0.51
+  - sqlmodel >=0.0.51,<0.0.53
   license: MIT
   host_packages:
   - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
