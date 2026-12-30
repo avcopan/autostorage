@@ -24,6 +24,7 @@ from protomol import (
     StereoReactionGraph,
     from_geometry,
 )
+from rdkit import __version__ as rdkit_version
 from sqlalchemy import event, inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper, UOWTransaction, aliased
@@ -859,7 +860,7 @@ def _assignment_from_geometry(
     graph: AnyGraph | None,
     corrects: GraphAssignmentRow | None = None,
 ) -> GraphAssignmentRow:
-    """Return an assignment of `graph` read from the geometry, with the version.
+    """Return an assignment of `graph` read from the geometry, with the versions.
 
     It is a perception, or a graph correction if it `corrects` another.
     """
@@ -870,6 +871,7 @@ def _assignment_from_geometry(
         source=source,
         corrects=corrects,
         autostorage_version=__version__,
+        rdkit_version=rdkit_version,
     )
 
 
@@ -1386,6 +1388,7 @@ def _link_identity(
         atom_map=atom_map,
         algorithm_cache=result.cache,
         graph_assignment=assignment,
+        rdkit_version=rdkit_version,
     )
     obj.identity_links.append(link)
 
