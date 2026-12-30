@@ -97,6 +97,19 @@ with Database("workflow.db") as db, db.session() as session:
 
 See the [documentation](https://avcopan.github.io/autostorage/) for the user guide and API reference.
 
+### Browsing a database
+
+`autostorage view my.db` opens a read-only browser GUI ([Streamlit](https://streamlit.io/)) on http://127.0.0.1:8501.
+Its search bar takes a formula, a SMILES, an InChI, an ID, or part of the name of a method, basis, program or calculation type; several words must all match.
+The results are cards, 10 to a page: each stationary point with a picture of its structure, the level of theory that found it and its energy, and each reaction with its transition state.
+Filters and the identity shown in the titles are on the left, and the address holds the whole search.
+A card opens a page with the interactive 3D structure, every stored property, the identities and the calculation, or for a reaction its two sides around the transition state, with breaking bonds red and forming bonds blue.
+"Raw tables", at the foot of each page, shows every table as stored, including what the search doesn't cover, such as scans.
+
+It needs the `gui` extra (`pip install autostorage[gui]`); here, `pixi run view my.db`, and `pixi run gui-demo-db demo.db` writes a database with invented values to try it on (add `--large` for about 750 structures).
+Only the `autostorage view` command is public: `autostorage.gui` is not part of the Python API.
+On a remote machine, forward the port: `ssh -L 8501:127.0.0.1:8501 host`.
+
 ## Contributing
 
 Pull requests are welcome. For major changes, please open an issue first to discuss what you would like to change. See [Contributing](https://github.com/avcopan/autostorage/blob/main/CONTRIBUTING.md) for the workflow and design rules.
