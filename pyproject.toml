@@ -23,6 +23,11 @@ requires-python = ">= 3.13"
 [project.optional-dependencies]
 # ORCA Python interface, for `autostorage.opi` (keep in step with pixi.toml)
 opi = ["orca-pi>=3.0.0,<4"]
+# Temporary browser GUI, for `autostorage.gui` (keep in step with pixi.toml)
+gui = ["streamlit>=1.69.0"]
+
+[project.scripts]
+autostorage = "autostorage.gui.cli:main"
 
 [project.urls]
 Repository = "https://github.com/avcopan/autostorage"
@@ -72,6 +77,7 @@ exclude_type_checking_imports = true
 name = "Module Layering"
 type = "layers"
 layers = [
+    "autostorage.gui",
     "autostorage.opi",
     "autostorage.database",
     "autostorage.events",
@@ -88,6 +94,7 @@ testpaths = ["tests", "src"]
 addopts = [
     "--doctest-modules",
     "--doctest-ignore-import-errors",  # `autostorage.opi` without the `opi` extra
+    "--ignore=src/autostorage/gui/app.py",  # a Streamlit script: importing it runs the page
     "--cov=autostorage",
     "--cov-report=term-missing",
     "--cov-report=html",
@@ -101,6 +108,8 @@ doctest_optionflags = "NORMALIZE_WHITESPACE"
 [tool.coverage.run]
 branch = true
 source = ["autostorage"]
+# AppTest runs the Streamlit page outside coverage's tracing (tests/test_gui.py tests it)
+omit = ["*/autostorage/gui/app.py"]
 
 [tool.coverage.report]
 show_missing = true
