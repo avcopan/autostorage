@@ -1,6 +1,6 @@
-"""A temporary browser GUI for autostorage databases: `autostorage view my.db`.
+"""A browser GUI for autostorage databases: `autostorage view my.db`.
 
-A stopgap, to be replaced by a hand-written GUI; it is not part of the public API.
+Only the command is public; this package is not part of the Python API.
 `database.py` reads a database without writing to it, `structures.py` and `search.py`
 find what to show, `render.py` draws the static pictures, and `cli.py` is the
 `autostorage view` command. `app.py` is the Streamlit app, with

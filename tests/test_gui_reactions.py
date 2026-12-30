@@ -1,4 +1,4 @@
-"""Tests of how the temporary GUI shows stages and steps."""
+"""Tests of how the GUI shows stages and steps."""
 
 import runpy
 from collections.abc import Callable

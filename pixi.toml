@@ -81,7 +81,7 @@ no-build = true
 [feature.opi.dependencies]
 orca-pi = ">=3.0.0,<4"
 
-# Temporary browser GUI (`autostorage view`; see src/autostorage/gui)
+# Browser GUI (`autostorage view`; see src/autostorage/gui)
 [feature.gui.dependencies]
 streamlit = ">=1.69.0"
 

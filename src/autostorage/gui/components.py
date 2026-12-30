@@ -99,7 +99,7 @@ def footer(database: OpenDatabase) -> None:
     """Show which file is open, and the way to its raw tables."""
     st.divider()
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.caption(f"{escape_markdown(database.path.name)} (read-only, temporary GUI)")
+        st.caption(f"{escape_markdown(database.path.name)} (read-only)")
         st.page_link(TABLES, label="Raw tables", icon=":material/table:")
 
 
@@ -158,31 +158,17 @@ def structure_card(
             structure_summary(structure)
 
 
-def structure_summary(structure: Structure, *, links: bool = True) -> None:
-    """Show what a structure is, how it was found, and its energy.
-
-    Without `links`, for the structure's own page, it doesn't link to what is there.
-    """
+def structure_summary(structure: Structure) -> None:
+    """Show what a structure is, how it was found, and its energy."""
     with st.container(horizontal=True, gap="small"):
-        kind = structure.kind
-        if structure.order > 1:
-            kind += f" of order {structure.order}"
-        st.badge(kind, color="blue" if structure.order == 0 else "violet")
-        if structure.is_pseudo:
-            st.badge("Pseudo point", color="orange")
-        elif structure.is_validated:
-            st.badge("Validated", icon=":material/check:", color="green")
-        else:
-            st.badge("Not validated", color="gray")
+        kind_badge(structure)
+        validation_badge(structure)
     program = " ".join(filter(None, [structure.program, structure.program_version]))
     st.markdown(
         f"Charge {structure.charge} · Multiplicity {structure.multiplicity}  \n"
         f"**{escape_markdown(structure.level)}** · {escape_markdown(program)} · "
         f"{escape_markdown(structure.calc_type)}"
     )
-    if not links:
-        st.markdown(f"{structure.energy_text} ({structure.energy_count_text})")
-        return
     with st.container(horizontal=True, vertical_alignment="center", gap="small"):
         st.markdown(structure.energy_text, width="content")
         st.page_link(
@@ -198,6 +184,24 @@ def structure_summary(structure: Structure, *, links: bool = True) -> None:
             icon=":material/arrow_forward:",
             query_params={"q": str(structure.id), "show": "reactions"},
         )
+
+
+def kind_badge(structure: Structure) -> None:
+    """Show whether a structure is a minimum or a saddle point."""
+    kind = structure.kind
+    if structure.order > 1:
+        kind += f" of order {structure.order}"
+    st.badge(kind, color="blue" if structure.order == 0 else "violet")
+
+
+def validation_badge(structure: Structure) -> None:
+    """Show whether a structure is validated."""
+    if structure.is_pseudo:
+        st.badge("Pseudo point", color="orange")
+    elif structure.is_validated:
+        st.badge("Validated", icon=":material/check:", color="green")
+    else:
+        st.badge("Not validated", color="gray")
 
 
 def reaction_card(reaction: Reaction, algorithm: str, database: OpenDatabase) -> None:
@@ -267,15 +271,18 @@ def show_graph(
     name: str,
     *,
     numbered: bool,
-    width: int | Literal["content"] = "content",
+    width: int | Literal["content", "stretch"] = "content",
 ) -> None:
-    """Show a graph in 2D, below a warning if there is a `problem` with it."""
+    """Show a graph in 2D, below a warning if there is a `problem` with it.
+
+    Stretched to its container's width, it shows the background of that.
+    """
     if graph is None:
         st.info(f"No graph to draw: {problem}.")
         return
     if problem is not None:
         st.warning(f"Don't rely on this graph: {problem}.")
-    svg = graph_svg(graph, numbered=numbered)
+    svg = graph_svg(graph, numbered=numbered, transparent=width == "stretch")
     if svg is None:
         st.info("This graph can't be drawn.")
     else:

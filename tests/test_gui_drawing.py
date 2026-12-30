@@ -1,4 +1,4 @@
-"""Tests of the temporary GUI's 2D graph drawings."""
+"""Tests of the GUI's 2D graph drawings."""
 
 from pathlib import Path
 
@@ -95,6 +95,17 @@ def test_graph_svg_numbers_atoms() -> None:
     assert numbered is not None
     assert "class='note'" not in plain
     assert "class='note'" in numbered
+
+
+def test_graph_svg_transparent_keeps_the_drawing() -> None:
+    """Only the white background is left out."""
+    graph = examples.species()
+    plain, transparent = graph_svg(graph), graph_svg(graph, transparent=True)
+    assert plain is not None
+    assert transparent is not None
+    assert "<rect" in plain
+    assert "<rect" not in transparent
+    assert transparent.count("<path") == plain.count("<path")
 
 
 def test_graph_svg_without_a_drawing(monkeypatch: pytest.MonkeyPatch) -> None:
