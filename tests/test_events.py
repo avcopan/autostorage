@@ -276,6 +276,65 @@ class TestSetGeometryHash:
             assert found.id == geo.id
 
 
+class TestVerifyGeometryCoordinates:
+    """Tests for verify_geometry_coordinates_before_flush event listener."""
+
+    @pytest.mark.parametrize(
+        ("coordinates", "match"),
+        [
+            ([[0, 0, 0], [0, 0, np.nan]], "NaN or infinite"),
+            ([[0, 0, 0], [0, 0, np.inf]], "NaN or infinite"),
+            ([[0, 0, 0], [0, 0, 0]], "atoms 0 and 1 only 0.000 Å apart"),
+            ([[0, 0, 0], [0, 0, 0.09]], "atoms 0 and 1 only 0.090 Å apart"),
+        ],
+    )
+    def test_invalid_raises(
+        self, database: Database, coordinates: list[list[float]], match: str
+    ) -> None:
+        """NaN, infinite and overlapping positions are rejected, on update too."""
+        with database.session() as session:
+            session.add(GeometryRow(symbols=["H", "H"], coordinates=coordinates))
+            with pytest.raises(ValueError, match=match):
+                session.commit()
+            session.rollback()
+
+            geo = GeometryRow(symbols=["H", "H"], coordinates=[[0, 0, 0], [0, 0, 1]])
+            session.add(geo)
+            session.commit()
+            with pytest.raises(ValueError, match=match):  # noqa: PT012
+                geo.coordinates = np.array(coordinates, dtype=float)  # may autoflush
+                session.commit()
+
+    def test_later_atoms_named(self, database: Database) -> None:
+        """The error names the overlapping atoms, wherever they are."""
+        coordinates = [[0, 0, 0], [0, 0, 1], [0, 0, 2], [0, 0, 1.05]]
+        with database.session() as session:
+            session.add(GeometryRow(symbols=["H"] * 4, coordinates=coordinates))
+            with pytest.raises(ValueError, match="atoms 1 and 3 only"):
+                session.commit()
+
+    def test_compressed_and_atom_stored(self, database: Database) -> None:
+        """A single atom, and a bond much shorter than any real one, are stored."""
+        with database.session() as session:
+            session.add(GeometryRow(symbols=["He"], coordinates=[[0, 0, 0]]))
+            session.add(
+                GeometryRow(symbols=["H", "H"], coordinates=[[0, 0, 0], [0, 0, 0.3]])
+            )
+            session.commit()
+
+    def test_checked_before_identities(
+        self, database: Database, make_calculation: Callable[[], CalculationRow]
+    ) -> None:
+        """A stationary point's geometry is rejected before anything reads it."""
+        with database.session() as session:
+            geo = GeometryRow(symbols=["H", "H"], coordinates=np.full((2, 3), np.nan))
+            session.add(
+                StationaryPointRow(geometry=geo, calculation=make_calculation())
+            )
+            with pytest.raises(ValueError, match="NaN or infinite coordinates"):
+                session.commit()
+
+
 class TestSetStageHash:
     """Tests for set_stage_hash_before_flush and stage_hash."""
 
@@ -972,6 +1031,41 @@ class TestVerifyPropertyValues:
             assert float(pv.value) == -1234.567891234
             assert float(pv_int.value) == -1.0
 
+    @pytest.mark.parametrize(
+        ("kind", "shape", "bad"),
+        [
+            ("energy", (), np.nan),
+            ("energy", (), -np.inf),
+            ("gradient", (9,), np.nan),
+            ("hessian", (9, 9), np.nan),
+            ("hessian", (9, 9), 1e300),  # overflows float32, which Hessians use
+        ],
+    )
+    @pytest.mark.filterwarnings("ignore:overflow encountered:RuntimeWarning")
+    def test_nonfinite_values_raise(  # noqa: PLR0913, PLR0917
+        self,
+        database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
+        kind: str,
+        shape: tuple[int, ...],
+        bad: float,
+    ) -> None:
+        """A value with any NaN or infinite entry is rejected."""
+        value = np.zeros(shape)
+        value[(0,) * len(shape)] = bad
+        with database.session() as session:
+            session.add(
+                PropertyValueRow(
+                    geometry=make_geometry_water(),
+                    calculation=make_calculation(),
+                    property_kind_name=kind,
+                    value=value,
+                )
+            )
+            with pytest.raises(ValueError, match="has NaN or infinite values"):
+                session.commit()
+
     def test_gradient_accepts_flat_and_matrix_shapes(
         self,
         database: Database,
@@ -1179,11 +1273,11 @@ class TestValidateStationaryOrder:
             session.commit()
             assert stp.is_validated
 
-    @pytest.mark.parametrize("ks", [(-0.1,), (0.37, -0.1), (np.nan,)])
+    @pytest.mark.parametrize("ks", [(-0.1,), (0.37, -0.1)])
     def test_mismatched_order_warns(
         self, database: Database, ks: tuple[float, ...]
     ) -> None:
-        """A point is not validated unless every Hessian is valid and has its order."""
+        """A point is not validated unless every Hessian has its order."""
         with database.session() as session:
             stp = self._add_point(session, *ks)
             with pytest.warns(StationaryOrderWarning, match="has order 0"):
