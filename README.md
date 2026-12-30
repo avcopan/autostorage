@@ -97,7 +97,7 @@ with Database("workflow.db") as db, db.session() as session:
 
 See the [documentation](https://avcopan.github.io/autostorage/) for the user guide and API reference.
 
-### Browsing a database (temporary)
+### Browsing a database
 
 `autostorage view my.db` opens a read-only browser GUI ([Streamlit](https://streamlit.io/)) on http://127.0.0.1:8501.
 Its search bar takes a formula, a SMILES, an InChI, an ID, or part of the name of a method, basis, program or calculation type; several words must all match.
@@ -107,7 +107,7 @@ A card opens a page with the interactive 3D structure, every stored property, th
 "Raw tables", at the foot of each page, shows every table as stored, including what the search doesn't cover, such as scans.
 
 It needs the `gui` extra (`pip install autostorage[gui]`); here, `pixi run view my.db`, and `pixi run gui-demo-db demo.db` writes a database with invented values to try it on (add `--large` for about 750 structures).
-It is a stopgap until a hand-written GUI replaces it, so `autostorage.gui` is not part of the API.
+Only the `autostorage view` command is public: `autostorage.gui` is not part of the Python API.
 On a remote machine, forward the port: `ssh -L 8501:127.0.0.1:8501 host`.
 
 ## Contributing

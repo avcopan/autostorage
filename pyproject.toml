@@ -23,7 +23,7 @@ requires-python = ">= 3.13"
 [project.optional-dependencies]
 # ORCA Python interface, for `autostorage.opi` (keep in step with pixi.toml)
 opi = ["orca-pi>=3.0.0,<4"]
-# Temporary browser GUI, for `autostorage.gui` (keep in step with pixi.toml)
+# Browser GUI, for `autostorage.gui` (keep in step with pixi.toml)
 gui = ["streamlit>=1.69.0"]
 
 [project.scripts]

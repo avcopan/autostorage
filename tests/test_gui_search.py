@@ -1,4 +1,4 @@
-"""Tests of the temporary GUI's search: what is found, and what its pages show."""
+"""Tests of the GUI's search: what is found, and what its pages show."""
 
 import re
 from pathlib import Path

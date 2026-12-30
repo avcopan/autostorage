@@ -1,4 +1,4 @@
-"""Tests of the temporary GUI's 2D graph drawings."""
+"""Tests of the GUI's 2D graph drawings."""
 
 from pathlib import Path
 

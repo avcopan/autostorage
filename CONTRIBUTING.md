@@ -90,7 +90,7 @@ Modules are layered, and a module may only import from the layers below it.
 `pixi run imports` enforces this with the contract in `pyproject.toml`:
 
 ```
-autostorage.gui                         (highest; optional, needs the `gui` extra; temporary)
+autostorage.gui                         (highest; optional, needs the `gui` extra)
 autostorage.opi                         (optional, needs the `opi` extra)
 autostorage.database
 autostorage.events

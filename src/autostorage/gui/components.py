@@ -99,7 +99,7 @@ def footer(database: OpenDatabase) -> None:
     """Show which file is open, and the way to its raw tables."""
     st.divider()
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.caption(f"{escape_markdown(database.path.name)} (read-only, temporary GUI)")
+        st.caption(f"{escape_markdown(database.path.name)} (read-only)")
         st.page_link(TABLES, label="Raw tables", icon=":material/table:")
 
 

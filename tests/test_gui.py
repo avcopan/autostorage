@@ -1,4 +1,4 @@
-"""Temporary GUI tests."""
+"""GUI tests."""
 
 import os
 import uuid
