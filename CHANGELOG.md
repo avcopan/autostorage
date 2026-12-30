@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
-- **A temporary browser GUI**: `autostorage view my.db` browses a database read-only, with references shown as readable labels of the rows they point to. It needs the new `gui` extra (Streamlit), and `autostorage.gui` is a stopgap, not part of the API.
+- **A temporary browser GUI**: `autostorage view my.db` browses a database read-only, with references shown as readable labels of the rows they point to. Stationary points can be named and filtered by any stored identity. It needs the new `gui` extra (Streamlit), and `autostorage.gui` is a stopgap, not part of the API. A step is drawn in 3D, side by side with its transition state, whose breaking and forming bonds are marked and compared with the two sides. Graphs are drawn in 2D by protomol, on the pages of stationary points, graph assignments, stages and steps. `pixi run gui-demo-db demo.db` writes a demo database.
 
 ## [0.0.30] - 2026-12-18
 ### Added
