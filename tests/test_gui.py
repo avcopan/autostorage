@@ -1,5 +1,6 @@
 """Temporary GUI tests."""
 
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -208,13 +209,13 @@ class TestCli:
             def run(self, *, config: dict[str, Any]) -> None:
                 runs.append(config)
 
-        monkeypatch.setattr(cli.st, "App", FakeApp)
+        monkeypatch.setattr("streamlit.App", FakeApp)
         cli.main(["view", str(db_path), "--port", "9000", "--no-browser"])
         (config,) = runs
         assert config["server.port"] == 9000
         assert config["server.address"] == "127.0.0.1"
         assert config["server.headless"] is True
-        assert Path(cli.os.environ[DB_ENV]) == db_path.resolve()
+        assert Path(os.environ[DB_ENV]) == db_path.resolve()
 
     def test_missing_file(self, tmp_path: Path) -> None:
         """A missing file is a usage error."""

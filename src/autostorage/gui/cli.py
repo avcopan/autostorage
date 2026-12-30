@@ -2,16 +2,15 @@
 
 import argparse
 import os
+from collections.abc import Sequence
 from pathlib import Path
-
-import streamlit as st
 
 from .database import DB_ENV
 
 APP = Path(__file__).with_name("app.py")
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     """Run the `autostorage` command."""
     parser = argparse.ArgumentParser(prog="autostorage")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -21,6 +20,14 @@ def main(argv: list[str] | None = None) -> None:
     view.add_argument("--no-browser", action="store_true", help="Don't open a browser.")
     args = parser.parse_args(argv)
 
+    try:
+        import streamlit as st  # noqa: PLC0415  (only with the `gui` extra)
+    except ModuleNotFoundError as err:
+        if err.name != "streamlit":
+            raise
+        parser.exit(
+            1, "autostorage view needs the `gui` extra: install autostorage[gui]\n"
+        )
     if not args.path.is_file():
         parser.error(f"no database file at {args.path}")
     os.environ[DB_ENV] = str(args.path.resolve())

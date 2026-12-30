@@ -10,47 +10,15 @@ from sqlmodel import SQLModel
 
 from .. import models  # noqa: F401  (registers every table on `SQLModel.metadata`)
 
-Row = dict[str, Any]
+Record = dict[str, Any]
+"""One table row's values by column name (a plain dict, not an ORM row)."""
 
 DB_ENV = "AUTOSTORAGE_GUI_DB"
 """Environment variable that passes the database path to the page."""
 
 
-def read_only_engine(path: str | Path) -> Engine:
-    """Return an engine that opens the SQLite file at `path` read-only.
-
-    Raises:
-        FileNotFoundError: If there is no file at `path`.
-    """
-    uri = f"{Path(path).resolve(strict=True).as_uri()}?mode=ro"
-    return create_engine(
-        "sqlite://",
-        creator=lambda: sqlite3.connect(uri, uri=True, check_same_thread=False),
-        poolclass=NullPool,
-    )
-
-
-def tables() -> list[Table]:
-    """Return autostorage's tables, each after the tables it references."""
-    return list(SQLModel.metadata.sorted_tables)
-
-
-def primary_key(table: Table) -> list[str]:
-    """Return the names of the primary-key columns of `table`."""
-    return [column.name for column in table.primary_key.columns]
-
-
-def foreign_keys(table: Table) -> dict[str, tuple[str, str]]:
-    """Return each foreign-key column of `table`, with its target table and column."""
-    return {
-        column.name: (fk.column.table.name, fk.column.name)
-        for column in table.columns
-        for fk in column.foreign_keys
-    }
-
-
-def read_all(path: str | Path) -> dict[str, list[Row]]:
-    """Return the rows of every table in the database at `path`, with values decoded.
+def read_all(path: str | Path) -> dict[str, list[Record]]:
+    """Return the records of every table in the database at `path`, values decoded.
 
     A table or column missing from the file (an older schema) reads as empty or `None`.
     """
@@ -74,3 +42,37 @@ def read_all(path: str | Path) -> dict[str, list[Row]]:
             return data
     finally:
         engine.dispose()
+
+
+def read_only_engine(path: str | Path) -> Engine:
+    """Return an engine that opens the SQLite file at `path` read-only.
+
+    Raises:
+        FileNotFoundError: If there is no file at `path`.
+    """
+    uri = f"{Path(path).resolve(strict=True).as_uri()}?mode=ro"
+    return create_engine(
+        "sqlite://",
+        creator=lambda: sqlite3.connect(uri, uri=True, check_same_thread=False),
+        poolclass=NullPool,
+    )
+
+
+def tables() -> list[Table]:
+    """Return autostorage's tables, each after the tables it references."""
+    return list(SQLModel.metadata.sorted_tables)
+
+
+def single_key(table: Table) -> str | None:
+    """Return the primary-key column of `table`, or `None` for a composite key."""
+    (key, *rest) = [column.name for column in table.primary_key.columns]
+    return None if rest else key
+
+
+def foreign_keys(table: Table) -> dict[str, str]:
+    """Return each foreign-key column of `table` with the table it references."""
+    return {
+        column.name: fk.column.table.name
+        for column in table.columns
+        for fk in column.foreign_keys
+    }
