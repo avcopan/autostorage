@@ -15,7 +15,18 @@ from streamlit.testing.v1 import AppTest
 from autostorage.database import Database
 from autostorage.gui import cli
 from autostorage.gui.database import DB_ENV, read_all, read_only_engine, tables
-from autostorage.gui.labels import build_labels, readable_rows, summary
+from autostorage.gui.labels import (
+    ANY_IDENTITY,
+    NO_IDENTITY,
+    algorithm_coverage,
+    build_labels,
+    filter_entries,
+    is_selected,
+    point_names,
+    readable_rows,
+    summary,
+    truncate_middle,
+)
 from autostorage.models import (
     CalculationRow,
     GeometryRow,
@@ -61,6 +72,25 @@ def db_path(tmp_path: Path) -> Path:
         session.add(StepRow(stage_id1=id1, stage_id2=id2, is_barrierless=True))
         session.commit()
     return path
+
+
+@pytest.fixture
+def mixed_path(db_path: Path) -> Path:
+    """Add a saddle point (no SMILES) and a cation to the test database."""
+    with Database(db_path) as db, db.session() as session:
+        calculation = CalculationRow(
+            model=ModelRow(program="orca", method="hf", basis="sto-3g"),
+            calc_type="optimization",
+        )
+        for smiles, order in (("CO", 1), ("[OH3+]", 0)):
+            geometry = GeometryRow(**autogeom.from_smiles(smiles).model_dump())
+            session.add(
+                StationaryPointRow(
+                    geometry=geometry, calculation=calculation, order=order
+                )
+            )
+        session.commit()
+    return db_path
 
 
 @pytest.fixture
@@ -128,6 +158,81 @@ class TestBuildLabels:
         )
 
 
+class TestPointNames:
+    """`point_names`, and the filter on them."""
+
+    @staticmethod
+    def texts(path: Path, algorithm: str | None) -> set[str]:
+        """The names of the points in the database."""
+        return {name.text for name in point_names(read_all(path), algorithm).values()}
+
+    def test_not_available(self, mixed_path: Path) -> None:
+        """A point without the identity is N/A with its formula."""
+        texts = self.texts(mixed_path, "rdkit_smiles@0")
+        assert {"CCO", "COC", "N/A (CH4O)"} <= texts
+
+    def test_charge(self, mixed_path: Path) -> None:
+        """Hill formulas show the charge, which the stored identity lacks."""
+        texts = self.texts(mixed_path, "hill_formula@0")
+        assert texts == {"C2H6O", "CH4O", "H3O+"}
+
+    def test_graphs(self, db_path: Path) -> None:
+        """Graph identities are a formula and a hash, different for isomers."""
+        texts = self.texts(db_path, "pm_conn@0")
+        assert len(texts) == 2
+        assert all(text.startswith("C2H6O #") for text in texts)
+
+    def test_labels(self, mixed_path: Path) -> None:
+        """The names are used in the labels of other tables."""
+        data = read_all(mixed_path)
+        labels = build_labels(data, point_names(data, "hill_formula@0"))
+        assert set(labels["stage"].values()) == {"C2H6O"}
+
+    def test_coverage(self, mixed_path: Path) -> None:
+        """Coverage counts the points with each identity."""
+        coverage = algorithm_coverage(read_all(mixed_path))
+        assert coverage["hill_formula@0"] == 4
+        assert coverage["rdkit_smiles@0"] == 3
+
+    def test_filter(self, mixed_path: Path) -> None:
+        """Entries count their points, and any selected one matches."""
+        algorithm = "rdkit_smiles@0"
+        names = list(point_names(read_all(mixed_path), algorithm).values())
+        entries = filter_entries(names, algorithm)
+        assert entries[ANY_IDENTITY] == "Any identity (3)"
+        assert entries[NO_IDENTITY] == "N/A (any) (1)"
+        assert entries["N/A: CH4O"] == "N/A (CH4O) (1)"
+
+        def matches(*selected: str) -> int:
+            return sum(is_selected(name, selected) for name in names)
+
+        assert matches() == 4
+        assert matches(ANY_IDENTITY) == 3
+        assert matches(NO_IDENTITY) == matches("N/A: CH4O") == 1
+        assert matches(f"{algorithm}: CCO", NO_IDENTITY) == 2
+
+    def test_same_text(self, db_path: Path) -> None:
+        """A SMILES and a formula that look the same are different entries."""
+        data = read_all(db_path)
+        smiles = next(i for i in data["identity"] if i["value"] == "CCO")
+        smiles["value"] = "C2H6O"
+        other = next(i for i in data["identity"] if i["value"] == "COC")
+        data["identity_stationary_link"] = [
+            link
+            for link in data["identity_stationary_link"]
+            if link["identity_id"] == smiles["id"]
+        ]
+        assert other["id"] != smiles["id"]
+        names = point_names(data).values()
+        assert {name.text for name in names} == {"C2H6O"}
+        assert len(set(filter_entries(names, None).values())) == 2
+
+    def test_truncate_middle(self) -> None:
+        """Long names keep both ends."""
+        assert truncate_middle("abcdefghij", 5) == "ab…ij"
+        assert truncate_middle("abcde", 5) == "abcde"
+
+
 class TestSummary:
     """`summary`."""
 
@@ -186,6 +291,83 @@ class TestApp:
         assert at.session_state.table == "geometry"
         assert at.subheader[0].value.startswith("C2H6O (9 atoms)")
         assert at.get("iframe")  # the 3D view
+
+    def test_algorithm(self, monkeypatch: pytest.MonkeyPatch, mixed_path: Path) -> None:
+        """The chosen algorithm renames points, clears the filter, and is in the URL."""
+        at = self.run(monkeypatch, mixed_path, table="stationary_point")
+        at.multiselect(key="identities").select("rdkit_smiles: CCO").run()
+        assert len(at.dataframe[0].value) == 1
+        at.selectbox(key="algorithm").select("rdkit_smiles@0").run()
+        assert not at.exception
+        assert at.multiselect(key="identities").value == []
+        labels = at.dataframe[0].value["label"]
+        assert len(labels) == 4
+        assert sum(label.startswith("N/A (CH4O) order-1") for label in labels) == 1
+        assert at.query_params["algorithm"] == "rdkit_smiles@0"
+
+    def test_algorithm_from_url(
+        self, monkeypatch: pytest.MonkeyPatch, db_path: Path
+    ) -> None:
+        """The algorithm is read from the URL, and an unknown one is ignored."""
+        monkeypatch.setenv(DB_ENV, str(db_path))
+        for name, expected in (
+            ("hill_formula@0", "hill_formula@0"),
+            ("no", "Automatic"),
+        ):
+            at = AppTest.from_file(str(APP), default_timeout=30)
+            at.query_params["algorithm"] = name
+            at.run()
+            assert not at.exception
+            assert at.selectbox(key="algorithm").value == expected
+
+    def test_filter_and_detail(
+        self, monkeypatch: pytest.MonkeyPatch, db_path: Path
+    ) -> None:
+        """Filtering closes a hidden point; a link to a hidden point clears it."""
+        data = read_all(db_path)
+        (first, second) = [name.key for name in point_names(data).values()]
+        geometry_id = data["stationary_point"][0]["geometry_id"]
+        geometry = [g["id"] for g in data["geometry"]].index(geometry_id)
+        at = self.run(
+            monkeypatch,
+            db_path,
+            table="stationary_point",
+            focus={"stationary_point": 0},
+        )
+        at.multiselect(key="identities").select(first).run()
+        assert at.subheader  # still open
+        at.multiselect(key="identities").set_value([second]).run()
+        assert not at.exception
+        assert not at.subheader
+        assert len(at.dataframe[0].value) == 1
+
+        # The filter survives a visit to another table
+        at.selectbox(key="table").select("stage").run()
+        at.selectbox(key="table").select("stationary_point").run()
+        assert at.multiselect(key="identities").value == [second]
+
+        at.session_state.table = "geometry"
+        at.session_state.focus = {"geometry": geometry}
+        at.run()
+        button = next(
+            b for b in at.button if (b.key or "").startswith("in_stationary_point")
+        )
+        button.click().run()
+        assert not at.exception
+        assert at.session_state.table == "stationary_point"
+        assert at.subheader
+        assert at.session_state.focus["stationary_point"] == 0
+        assert at.multiselect(key="identities").value == []
+
+    def test_reload(self, monkeypatch: pytest.MonkeyPatch, db_path: Path) -> None:
+        """A changed file is loaded again."""
+        at = self.run(monkeypatch, db_path, table="model")
+        assert len(at.dataframe[0].value) == 1
+        with Database(db_path) as db, db.session() as session:
+            session.add(ModelRow(program="orca", method="hf", basis="sto-3g"))
+            session.commit()
+        at.run()
+        assert len(at.dataframe[0].value) == 2
 
     def test_no_database(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Without a database the page says how to start it."""

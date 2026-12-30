@@ -7,8 +7,9 @@ without a rule here, and records a rule fails on, are labeled `<table> ·<id pre
 
 import json
 import uuid
-from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
@@ -16,6 +17,7 @@ import autogeom
 import numpy as np
 import protomol
 
+from ..models import identity_value_hash
 from .database import Record, foreign_keys, single_key, tables
 
 Labels = dict[str, dict[Any, str]]
@@ -23,6 +25,13 @@ Labels = dict[str, dict[Any, str]]
 
 MAX_CELL = 60
 """Longest summary shown in a table cell."""
+
+MAX_NAME = 40
+"""Longest name of a stationary point."""
+
+ANY_IDENTITY = "Any identity"
+NO_IDENTITY = "N/A (any)"
+"""Filter entries for the points with and without an identity."""
 
 # Identity algorithms to name a stationary point by, in order of preference, by name
 # without the version (`rdkit_smiles@0` is `rdkit_smiles`)
@@ -36,9 +45,112 @@ GRAPH_TYPES = (
 )
 
 
-def build_labels(data: Mapping[str, Sequence[Record]]) -> Labels:
-    """Return a label for every record with a single-column primary key."""
-    ctx = _Context(data)
+@dataclass(frozen=True)
+class PointName:
+    """What a stationary point is called, and the identity the name stands for.
+
+    Attributes:
+        text: The name, shortened for display.
+        source: What `value` comes from: an identity algorithm, or `"formula"`.
+            `None` if the point has no identity for the chosen algorithm.
+        value: The full identity value, or the formula.
+    """
+
+    text: str
+    source: str | None
+    value: str
+
+    @property
+    def key(self) -> str:
+        """The filter entry of the points that share this identity."""
+        return f"{self.source or 'N/A'}: {self.value}"
+
+
+def point_names(
+    data: Mapping[str, Sequence[Record]], algorithm: str | None = None
+) -> dict[Any, PointName]:
+    """Return every stationary point's name, by ID.
+
+    Points are named by their stored identity for `algorithm`, or `N/A` and their
+    formula if they have none. Without an algorithm, they are named by the first of
+    `NAMING_ALGORITHMS` they have an identity for, or else by their formula.
+    """
+    formulas = _formulas(data)
+    charges = {r["id"]: _charge(r) for r in data.get("geometry", [])}
+    identities = _identities(data)
+    names = {}
+    for record in data.get("stationary_point", []):
+        formula = formulas.get(record["geometry_id"], "?")
+        values = identities[record["id"]]
+        if algorithm is None:
+            values = {name.split("@")[0]: value for name, value in values.items()}
+            source = next((a for a in NAMING_ALGORITHMS if a in values), None)
+        else:
+            source = algorithm if algorithm in values else None
+
+        if source is not None:
+            value = values[source]
+            if source.split("@")[0] == "hill_formula":  # its value has no charge
+                value += charges.get(record["geometry_id"], "")
+            name = PointName(_identity_text(value, formula), source, value)
+        elif algorithm is None:
+            name = PointName(truncate_middle(formula), "formula", formula)
+        else:
+            text = truncate_middle(f"N/A ({formula})")
+            name = PointName(text, None, formula)
+        names[record["id"]] = name
+    return names
+
+
+def algorithm_coverage(data: Mapping[str, Sequence[Record]]) -> dict[str, int]:
+    """Return each identity algorithm with how many points have its identity."""
+    counts = Counter(name for values in _identities(data).values() for name in values)
+    return {
+        record["name"]: counts[record["name"]]
+        for record in data.get("identity_algorithm", [])
+    }
+
+
+def filter_entries(names: Iterable[PointName], algorithm: str | None) -> dict[str, str]:
+    """Return the filter's entries by key, as text with their number of points.
+
+    Points without an identity come last. Entries whose names look the same are told
+    apart by the source and hash of their values.
+    """
+    names = list(names)
+    counts = Counter(name.key for name in names)
+    unique = {name.key: name for name in names}
+    texts = Counter(name.text for name in unique.values())
+    entries = {}
+    if algorithm is not None:
+        missing = sum(name.source is None for name in names)
+        entries[ANY_IDENTITY] = f"{ANY_IDENTITY} ({len(names) - missing})"
+        entries[NO_IDENTITY] = f"{NO_IDENTITY} ({missing})"
+    for key, name in sorted(
+        unique.items(), key=lambda item: (item[1].source is None, item[1].text, item[0])
+    ):
+        text = name.text
+        if texts[text] > 1:
+            text += f" [{name.source or 'N/A'} #{_short_hash(name.value)}]"
+        entries[key] = f"{text} ({counts[key]})"
+    return entries
+
+
+def is_selected(name: PointName, selected: Collection[str]) -> bool:
+    """Whether a point matches any selected filter entry (or none is selected)."""
+    any_entry = NO_IDENTITY if name.source is None else ANY_IDENTITY
+    return not selected or name.key in selected or any_entry in selected
+
+
+def build_labels(
+    data: Mapping[str, Sequence[Record]],
+    names: Mapping[Any, PointName] | None = None,
+) -> Labels:
+    """Return a label for every record with a single-column primary key.
+
+    `names` (default: `point_names(data)`) are the names of the stationary points.
+    """
+    ctx = _Context(data, point_names(data) if names is None else names)
     order = {name: index for index, name in enumerate(RULES)}
     for table in sorted(tables(), key=lambda t: order.get(t.name, len(order))):
         key = single_key(table)
@@ -125,27 +237,75 @@ def truncate(text: str, size: int = MAX_CELL) -> str:
     return text if len(text) <= size else text[: size - 1] + "…"
 
 
+def truncate_middle(text: str, size: int = MAX_NAME) -> str:
+    """Shorten `text` to `size` characters, replacing its middle with an ellipsis."""
+    if len(text) <= size:
+        return text
+    tail = (size - 1) // 2
+    return f"{text[: size - 1 - tail]}…{text[-tail:]}"
+
+
+def _short_hash(value: str) -> str:
+    return identity_value_hash(value)[:8]
+
+
+def _identity_text(value: str, formula: str) -> str:
+    """Return an identity as a name: JSON (a graph) as the formula and a hash."""
+    if value.startswith("{"):
+        return f"{formula} #{_short_hash(value)}"
+    return truncate_middle(value)
+
+
+def _charge(record: Record) -> str:
+    charge = record["charge"]
+    if not charge:
+        return ""
+    return f"{abs(charge) if abs(charge) > 1 else ''}{'+' if charge > 0 else '-'}"
+
+
+def _formulas(data: Mapping[str, Sequence[Record]]) -> dict[Any, str]:
+    """Return each valid geometry's formula with its charge, by ID."""
+    formulas = {}
+    for record in data.get("geometry", []):
+        try:
+            formula = autogeom.formula(to_geometry(record))
+        except Exception:  # noqa: BLE001, S112
+            continue
+        formulas[record["id"]] = formula + _charge(record)
+    return formulas
+
+
+def _identities(
+    data: Mapping[str, Sequence[Record]],
+) -> defaultdict[Any, dict[str, str]]:
+    """Return each stationary point's identity values by algorithm, by point ID."""
+    records = {r["id"]: r for r in data.get("identity", [])}
+    identities: defaultdict[Any, dict[str, str]] = defaultdict(dict)
+    for link in data.get("identity_stationary_link", []):
+        identity = records.get(link["identity_id"])
+        if identity is not None:
+            values = identities[link["stationary_id"]]
+            values[identity["algorithm_name"]] = identity["value"]
+    return identities
+
+
 class _Context:
     """The records of every table, the labels so far, and lookups the rules share."""
 
-    def __init__(self, data: Mapping[str, Sequence[Record]]) -> None:
+    def __init__(
+        self, data: Mapping[str, Sequence[Record]], names: Mapping[Any, PointName]
+    ) -> None:
         self.data = data
         self.labels: Labels = defaultdict(dict)
-        self.formulas: dict[Any, str] = {}  # geometry ID -> its formula
-        self.names: dict[Any, str] = {}  # stationary point ID -> its name
-        self.identities: dict[Any, dict[str, str]] = defaultdict(dict)
-        identity_records = {r["id"]: r for r in data.get("identity", [])}
-        for link in data.get("identity_stationary_link", []):
-            identity = identity_records.get(link["identity_id"])
-            if identity is not None:
-                algorithm = identity["algorithm_name"]
-                self.identities[link["stationary_id"]][algorithm] = identity["value"]
+        self.formulas = _formulas(data)  # geometry ID -> its formula
+        self.names = names  # stationary point ID -> its name
 
     def label(self, table: str, key: object) -> str:
         return label_of(self.labels, table, key)
 
     def name(self, point_id: object) -> str:
-        return self.names.get(point_id, short_id(point_id))
+        name = self.names.get(point_id)
+        return short_id(point_id) if name is None else name.text
 
 
 def _with_id(text: str, record: Record) -> str:
@@ -153,13 +313,7 @@ def _with_id(text: str, record: Record) -> str:
 
 
 def _geometry(record: Record, ctx: _Context) -> str:
-    formula = autogeom.formula(to_geometry(record))
-    charge = record["charge"]
-    if charge:
-        formula += (
-            f"{abs(charge) if abs(charge) > 1 else ''}{'+' if charge > 0 else '-'}"
-        )
-    ctx.formulas[record["id"]] = formula
+    formula = ctx.formulas[record["id"]]
     spin = f" 2S={record['spin']}" if record["spin"] else ""
     return _with_id(f"{formula}{spin} ({len(record['symbols'])} atoms)", record)
 
@@ -176,17 +330,10 @@ def _calculation(record: Record, ctx: _Context) -> str:
 
 
 def _stationary_point(record: Record, ctx: _Context) -> str:
-    identities = {
-        algorithm.split("@")[0]: value
-        for algorithm, value in ctx.identities[record["id"]].items()
-    }
-    named = (identities[a] for a in NAMING_ALGORITHMS if a in identities)
-    name = next(named, ctx.formulas.get(record["geometry_id"], "?"))
-    ctx.names[record["id"]] = truncate(name, 40)
     order = record["order"]
     kind = "min" if order == 0 else f"order-{order} saddle"
     pseudo = " pseudo" if record["is_pseudo"] else ""
-    return _with_id(f"{ctx.names[record['id']]} {kind}{pseudo}", record)
+    return _with_id(f"{ctx.name(record['id'])} {kind}{pseudo}", record)
 
 
 def _stage(record: Record, ctx: _Context) -> str:

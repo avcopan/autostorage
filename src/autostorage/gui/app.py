@@ -26,13 +26,20 @@ from autostorage.gui.labels import (
     GRAPH_TYPES,
     RULES,
     Labels,
+    PointName,
+    algorithm_coverage,
     build_labels,
+    filter_entries,
+    is_selected,
     label_of,
+    point_names,
     readable_rows,
     to_geometry,
 )
 
 MAX_LINKS = 50  # most reference buttons shown per group
+AUTOMATIC = "Automatic"  # name each point by the best identity it has
+POINTS = "stationary_point"
 
 TABLES = {table.name: table for table in tables()}
 
@@ -43,11 +50,12 @@ Link = tuple[str, str, int]  # button text, table, index of the record it shows
 
 @st.cache_resource(max_entries=4)
 def load_database(
-    path: str, _modified: tuple[int, ...]
-) -> tuple[dict[str, list[Record]], Labels, Positions]:
-    """Return every table's records, their labels, and where each key's record is.
+    path: str,
+    modified: tuple[int, ...],  # noqa: ARG001
+) -> tuple[dict[str, list[Record]], Positions]:
+    """Return every table's records, and where each key's record is.
 
-    `_modified` (`modified_times`) makes a changed file load again.
+    `modified` (`modified_times`) makes a changed file load again.
     """
     data = read_all(path)
     positions = {
@@ -55,7 +63,17 @@ def load_database(
         for name, records in data.items()
         if (key := single_key(TABLES[name])) is not None
     }
-    return data, build_labels(data), positions
+    return data, positions
+
+
+@st.cache_resource(max_entries=16)
+def load_labels(
+    path: str, modified: tuple[int, ...], algorithm: str | None
+) -> tuple[dict[Any, PointName], Labels]:
+    """Return the stationary points' names by `algorithm`, and every record's label."""
+    data, _ = load_database(path, modified)
+    names = point_names(data, algorithm)
+    return names, build_labels(data, names)
 
 
 def modified_times(path: Path) -> tuple[int, ...]:
@@ -71,13 +89,86 @@ def show_record(table: str, index: int) -> None:
     """Switch to `table` and show its record at `index`."""
     st.session_state.table = table
     st.session_state.focus[table] = index
+    st.session_state.followed = True
 
 
-def select_record(table: str) -> None:
-    """Show the record selected in the table's dataframe."""
-    selected = st.session_state[f"rows_{table}"].selection.rows
+def select_record(table: str, key: str, shown: Sequence[int]) -> None:
+    """Show the record selected in the dataframe `key`, whose rows are `shown`."""
+    selected = st.session_state[key].selection.rows
     if selected:
-        st.session_state.focus[table] = selected[0]
+        st.session_state.focus[table] = shown[selected[0]]
+
+
+def clear_filter() -> None:
+    """Show every stationary point."""
+    st.session_state.identities = []
+
+
+def choose_algorithm(data: Data) -> str | None:
+    """Show the identity algorithm selector, and return the choice (`None`: automatic).
+
+    The choice is kept in the URL by name, without the number of points shown with it
+    (which `bind="query-params"` would include).
+    """
+    coverage = algorithm_coverage(data)
+    options = [AUTOMATIC, *coverage]
+    chosen = st.session_state.get("algorithm", st.query_params.get("algorithm"))
+    st.session_state.algorithm = chosen if chosen in options else AUTOMATIC
+    total = len(data[POINTS])
+    algorithm = st.selectbox(
+        "Name stationary points by",
+        options,
+        format_func=lambda name: (
+            f"{name} ({coverage[name]} of {total} points)" if name in coverage else name
+        ),
+        key="algorithm",
+        on_change=clear_filter,
+        help="Automatic uses SMILES, then AMChI, then the formula. With an algorithm, "
+        "points without its identity are shown as N/A with their formula.",
+    )
+    if algorithm == AUTOMATIC:
+        st.query_params.pop("algorithm", None)
+        return None
+    st.query_params["algorithm"] = algorithm
+    return algorithm
+
+
+def filter_points(
+    records: Sequence[Record], names: Mapping[Any, PointName], algorithm: str | None
+) -> list[int]:
+    """Show the identity filter, and return the indices of the matching points.
+
+    A point opened by a link clears a filter that hides it; a point hidden by a change
+    of the filter is closed.
+    """
+    state = st.session_state
+    entries = filter_entries(names.values(), algorithm)
+    # A reloaded database may no longer have a selected entry
+    state.identities = [key for key in state.get("identities", []) if key in entries]
+    focus = state.focus.get(POINTS)
+    if (
+        state.followed
+        and focus is not None
+        and focus < len(records)
+        and not is_selected(names[records[focus]["id"]], state.identities)
+    ):
+        clear_filter()
+    selected = st.multiselect(
+        "Filter by identity",
+        list(entries),
+        format_func=lambda key: entries.get(key, key),
+        key="identities",
+        persist_state="session",
+        placeholder="All stationary points",
+    )
+    shown = [
+        i
+        for i, record in enumerate(records)
+        if is_selected(names[record["id"]], selected)
+    ]
+    if focus not in shown:
+        state.focus.pop(POINTS, None)
+    return shown
 
 
 def record_detail(
@@ -211,6 +302,7 @@ def link_buttons(title: str, links: Sequence[Link], key: str) -> None:
 
 st.set_page_config(page_title="AutoStorage browser", layout="wide")
 st.session_state.setdefault("focus", {})  # table -> index of the record shown
+st.session_state.setdefault("followed", False)  # whether a link was just followed
 
 path_text = os.environ.get(DB_ENV)
 if not path_text or not Path(path_text).is_file():
@@ -220,7 +312,8 @@ if not path_text or not Path(path_text).is_file():
     )
     st.stop()
 path = Path(path_text)
-data, labels, positions = load_database(str(path), modified_times(path))
+modified = modified_times(path)
+data, positions = load_database(str(path), modified)
 
 with st.sidebar:
     st.title("AutoStorage")
@@ -231,19 +324,31 @@ with st.sidebar:
         key="table",
         bind="query-params",
     )
+    algorithm = choose_algorithm(data)
+names, labels = load_labels(str(path), modified, algorithm)
 
 records = data[table_name]
 st.header(table_name)
-st.caption(f"{len(records)} row{'' if len(records) == 1 else 's'}")
 if not records:
+    st.caption("0 rows")
     st.info("This table is empty.")
     st.stop()
 
+shown = list(range(len(records)))
+rows_key = f"rows_{table_name}"
+if table_name == POINTS:
+    shown = filter_points(records, names, algorithm)
+    # A new key per filter: a selected row is another point once the rows change
+    rows_key += "".join(f"_{key}" for key in st.session_state.identities)
+st.session_state.followed = False
+count = f"{len(records)} row{'' if len(records) == 1 else 's'}"
+st.caption(count if len(shown) == len(records) else f"{len(shown)} of {count}")
+
 st.dataframe(
-    readable_rows(table_name, records, labels),
+    readable_rows(table_name, [records[i] for i in shown], labels),
     hide_index=True,
-    key=f"rows_{table_name}",
-    on_select=lambda: select_record(table_name),
+    key=rows_key,
+    on_select=lambda: select_record(table_name, rows_key, shown),
     selection_mode="single-row",
     column_config={"label": st.column_config.TextColumn(pinned=True)},
     alt=f"Rows of the {table_name} table",
