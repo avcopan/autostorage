@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **A browser GUI**: `autostorage view my.db` searches a database read-only, by formula, SMILES, InChI, ID, method, basis or program. The results are pages of cards with filters: stationary points with a static 3D picture, their level of theory and energy, and reactions with their transition state. A structure's page keeps an interactive 3D view, or its graph in 2D, in sight beside cards of everything stored about it; a reaction's page draws its two sides beside the transition state, whose breaking and forming bonds are marked and compared with them. A raw view of every table shows references as readable labels. It needs the new `gui` extra (Streamlit), and `autostorage.gui` is not part of the Python API. `pixi run gui-demo-db demo.db` writes a demo database, and `--large` a big one.
 
+### Fixed
+- Requires sqlmodel < 0.0.53: with later releases, storing any geometry fails with `NOT NULL constraint failed: geometry.hash`, so a fresh `pip install autostorage` could not store one.
+
 ## [0.0.30] - 2026-12-18
 ### Added
 - **Van der Waals complexes**: with protomol fragments, a minimum whose geometry has several fragments is perceived one neutral fragment at a time, with fragment spins that couple to the geometry's `spin` when exactly one assignment can (quartet CH3···O2: doublet CH3, triplet O2). When several can (doublet CH3···O2: singlet or triplet O2), perception fails as for any geometry: an `IdentityGenerationWarning`, and no graph identities. A caller who knows the fragments assigns the graph (`fragments=[protomol.Fragment(...), ...]`), as for a reactive saddle point.

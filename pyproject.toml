@@ -16,7 +16,8 @@ dependencies = [
     "py3dmol>=2.5",  # `TrajectoryRow` animations
     # 2.10.0 breaks `default_factory` in SQLModel table rows (fixed in 2.10.1)
     "pydantic>=2.12",
-    "sqlmodel>=0.0.51",
+    # 0.0.53 stores no `geometry.hash` set by the `before_insert` listener
+    "sqlmodel>=0.0.51,<0.0.53",
 ]
 requires-python = ">= 3.13"
 

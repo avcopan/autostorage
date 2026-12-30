@@ -157,6 +157,8 @@ build-conda = "pixi publish --target-dir dist"
 publish-conda = "pixi upload prefix --skip-existing --channel avcopan/automech dist/*.conda"
 # Build and publish PyPI package
 build-pypi = "uv build"
+# Run the README example with the built wheel and the newest dependencies from PyPI
+test-install = "./scripts/test-install.sh"
 publish-pypi = "uv publish --check-url https://pypi.org/simple/"
 publish-test-pypi = "uv publish --publish-url https://test.pypi.org/legacy/ --check-url https://test.pypi.org/simple/"
 # Initiate release
