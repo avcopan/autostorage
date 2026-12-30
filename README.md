@@ -97,6 +97,13 @@ with Database("workflow.db") as db, db.session() as session:
 
 See the [documentation](https://avcopan.github.io/autostorage/) for the user guide and API reference.
 
+### Browsing a database (temporary)
+
+`autostorage view my.db` opens a read-only browser GUI ([Streamlit](https://streamlit.io/)) on http://127.0.0.1:8501: every table, with each reference shown as a readable label of the row it points to (a formula, a SMILES, a model's method and basis) instead of a UUID, and a selected row in full, with its 3D structure and links to the rows it references and that reference it.
+It needs the `gui` extra (`pip install autostorage[gui]`); here, `pixi run view my.db`.
+It is a stopgap until a hand-written GUI replaces it, so `autostorage.gui` is not part of the API.
+On a remote machine, forward the port: `ssh -L 8501:127.0.0.1:8501 host`.
+
 ## Contributing
 
 Pull requests are welcome. For major changes, please open an issue first to discuss what you would like to change. See [Contributing](https://github.com/avcopan/autostorage/blob/main/CONTRIBUTING.md) for the workflow and design rules.
