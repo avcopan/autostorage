@@ -87,6 +87,8 @@ streamlit = ">=1.69.0"
 
 [feature.gui.tasks]
 view = { cmd = "autostorage view", default-environment = "gui" }
+# A demo database with invented values, e.g. `pixi run gui-demo-db demo.db`
+gui-demo-db = { cmd = "python scripts/gui-demo-db.py", default-environment = "gui" }
 
 [feature.dev.dependencies]
 # Dependency management

@@ -99,9 +99,11 @@ See the [documentation](https://avcopan.github.io/autostorage/) for the user gui
 
 ### Browsing a database (temporary)
 
-`autostorage view my.db` opens a read-only browser GUI ([Streamlit](https://streamlit.io/)) on http://127.0.0.1:8501: every table, with each reference shown as a readable label of the row it points to (a formula, a SMILES, a model's method and basis) instead of a UUID, and a selected row in full, with its 3D structure and links to the rows it references and that reference it.
+`autostorage view my.db` opens a read-only browser GUI ([Streamlit](https://streamlit.io/)) on http://127.0.0.1:8501: every table, with each reference shown as a readable label of the row it points to (a formula, a SMILES, a model's method and basis) instead of a UUID, and a selected row in full, with its 3D structure, its graph drawn in 2D (wedges for stereo) and links to the rows it references and that reference it.
 The sidebar chooses the identity algorithm that names stationary points (one without that identity is `N/A` with its formula), and the `stationary_point` table can be filtered by identity.
-It needs the `gui` extra (`pip install autostorage[gui]`); here, `pixi run view my.db`.
+A step shows its two sides around its transition state, with breaking bonds red and forming bonds blue, and says whether the transition state's graph really connects those sides.
+
+It needs the `gui` extra (`pip install autostorage[gui]`); here, `pixi run view my.db`, and `pixi run gui-demo-db demo.db` writes a database with invented values to try it on.
 It is a stopgap until a hand-written GUI replaces it, so `autostorage.gui` is not part of the API.
 On a remote machine, forward the port: `ssh -L 8501:127.0.0.1:8501 host`.
 

@@ -6,6 +6,7 @@ without a rule here, and records a rule fails on, are labeled `<table> ·<id pre
 """
 
 import json
+import re
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -245,6 +246,15 @@ def truncate_middle(text: str, size: int = MAX_NAME) -> str:
     return f"{text[: size - 1 - tail]}…{text[-tail:]}"
 
 
+def escape_markdown(text: str) -> str:
+    r"""Return `text` for a Markdown field, where a SMILES could be read as a link.
+
+    >>> print(escape_markdown("C[C@H](O)F"))
+    C\[C@H\](O)F
+    """
+    return re.sub(r"([\\`*\[\]$~])", r"\\\1", text)
+
+
 def _short_hash(value: str) -> str:
     return identity_value_hash(value)[:8]
 
@@ -348,8 +358,10 @@ def _stage(record: Record, ctx: _Context) -> str:
 
 
 def _step(record: Record, ctx: _Context) -> str:
-    side1 = ctx.label("stage", record["stage_id1"])
-    side2 = ctx.label("stage", record["stage_id2"])
+    # By label, since the stored order (by ID) says nothing
+    side1, side2 = sorted(
+        ctx.label("stage", record[column]) for column in ("stage_id1", "stage_id2")
+    )
     if record["stage_id_ts"] is None:
         return f"{side1} ⇌ {side2} (barrierless)"
     ts = ctx.label("stage", record["stage_id_ts"]).removeprefix("[TS] ")
