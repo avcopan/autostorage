@@ -99,11 +99,14 @@ See the [documentation](https://avcopan.github.io/autostorage/) for the user gui
 
 ### Browsing a database (temporary)
 
-`autostorage view my.db` opens a read-only browser GUI ([Streamlit](https://streamlit.io/)) on http://127.0.0.1:8501: every table, with each reference shown as a readable label of the row it points to (a formula, a SMILES, a model's method and basis) instead of a UUID, and a selected row in full, with its 3D structure, its graph drawn in 2D (wedges for stereo) and links to the rows it references and that reference it.
-The sidebar chooses the identity algorithm that names stationary points (one without that identity is `N/A` with its formula), and the `stationary_point` table can be filtered by identity.
-A step shows its two sides around its transition state, with breaking bonds red and forming bonds blue, and says whether the transition state's graph really connects those sides.
+`autostorage view my.db` opens a read-only browser GUI ([Streamlit](https://streamlit.io/)) on http://127.0.0.1:8501.
+Its search bar takes a formula, a SMILES, an InChI, an ID, or part of the name of a method, basis, program or calculation type; several words must all match.
+The results are cards, 10 to a page: each stationary point with a picture of its structure, the level of theory that found it and its energy, and each reaction with its transition state.
+Filters and the identity shown in the titles are on the left, and the address holds the whole search.
+A card opens a page with the interactive 3D structure, every stored property, the identities and the calculation, or for a reaction its two sides around the transition state, with breaking bonds red and forming bonds blue.
+"Raw tables", at the foot of each page, shows every table as stored, including what the search doesn't cover, such as scans.
 
-It needs the `gui` extra (`pip install autostorage[gui]`); here, `pixi run view my.db`, and `pixi run gui-demo-db demo.db` writes a database with invented values to try it on.
+It needs the `gui` extra (`pip install autostorage[gui]`); here, `pixi run view my.db`, and `pixi run gui-demo-db demo.db` writes a database with invented values to try it on (add `--large` for about 750 structures).
 It is a stopgap until a hand-written GUI replaces it, so `autostorage.gui` is not part of the API.
 On a remote machine, forward the port: `ssh -L 8501:127.0.0.1:8501 host`.
 

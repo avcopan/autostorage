@@ -94,7 +94,8 @@ testpaths = ["tests", "src"]
 addopts = [
     "--doctest-modules",
     "--doctest-ignore-import-errors",  # `autostorage.opi` without the `opi` extra
-    "--ignore=src/autostorage/gui/app.py",  # a Streamlit script: importing it runs the page
+    "--ignore=src/autostorage/gui/app.py",  # Streamlit scripts: importing one runs it
+    "--ignore=src/autostorage/gui/app_pages",
     "--cov=autostorage",
     "--cov-report=term-missing",
     "--cov-report=html",
@@ -109,7 +110,7 @@ doctest_optionflags = "NORMALIZE_WHITESPACE"
 branch = true
 source = ["autostorage"]
 # AppTest runs the Streamlit page outside coverage's tracing (tests/test_gui.py tests it)
-omit = ["*/autostorage/gui/app.py"]
+omit = ["*/autostorage/gui/app.py", "*/autostorage/gui/app_pages/*"]
 
 [tool.coverage.report]
 show_missing = true

@@ -4,6 +4,7 @@ import runpy
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 
 import autogeom
 import protomol
@@ -179,34 +180,49 @@ def test_page_shows_each_step(
 ) -> None:
     """The page draws every point of a step, and swaps its sides on request."""
     path, step_ids = demo
-    index = [str(r["id"]) for r in read_all(path)["step"]].index(step_ids[case])
-    monkeypatch.setenv(DB_ENV, str(path))
-    at = AppTest.from_file(str(APP), default_timeout=30)
-    at.session_state.table = "step"
-    at.session_state.focus = {"step": index}
-    at.run()
-    assert not at.exception
+    at = open_step(monkeypatch, path, step_ids[case])
     assert len(at.get("iframe")) == views
-    # The heading reads the same way as the panels
-    left = next(b for b in at.button if (b.key or "").startswith("left_"))
-    assert at.subheader[0].value.startswith(left.label.replace(" ×", ""))  # noqa: RUF001
     at.toggle(key=f"swap_{step_ids[case]}").set_value(True).run()
     assert not at.exception
     assert len(at.get("iframe")) == views
 
 
+def test_title_reads_as_the_panels_do(
+    monkeypatch: pytest.MonkeyPatch, demo: Demo
+) -> None:
+    """The left side of the title is the left panel."""
+    path, step_ids = demo
+    for case in ("plain", "barrierless", "shared"):
+        at = open_step(monkeypatch, path, step_ids[case])
+        title = next(m.value for m in at.markdown if "⇌" in m.value)
+        labels = [link.proto.label for link in at.get("page_link")]
+        panel = labels[1].replace(" ×", "")  # noqa: RUF001  (the first is the home link)
+        assert panel in title.split(" ⇌ ")[0].split(" + ")
+
+
 def test_page_links_a_validation_to_its_calculation(
     monkeypatch: pytest.MonkeyPatch, demo: Demo
 ) -> None:
-    """The IRC of the plain step opens the IRC calculation."""
+    """The IRC of the plain step has a link that opens the IRC calculation."""
     path, step_ids = demo
-    index = [str(r["id"]) for r in read_all(path)["step"]].index(step_ids["plain"])
-    monkeypatch.setenv(DB_ENV, str(path))
-    at = AppTest.from_file(str(APP), default_timeout=30)
-    at.session_state.table = "step"
-    at.session_state.focus = {"step": index}
+    at = open_step(monkeypatch, path, step_ids["plain"])
+    (link,) = (x for x in at.get("page_link") if x.proto.label.startswith("irc: "))
+    params = dict(parse_qsl(link.proto.query_string))
+    at.switch_page("app_pages/tables.py")
+    for name, value in params.items():
+        at.query_params[name] = value
     at.run()
-    at.button(key="validation_0").click().run()
     assert not at.exception
     assert at.session_state.table == "calculation"
     assert at.subheader[0].value.startswith("irc")
+
+
+def open_step(monkeypatch: pytest.MonkeyPatch, path: Path, step_id: str) -> AppTest:
+    """Open the page of a reaction."""
+    monkeypatch.setenv(DB_ENV, str(path))
+    at = AppTest.from_file(str(APP), default_timeout=30).run()
+    at.switch_page("app_pages/reaction.py")
+    at.query_params["id"] = step_id
+    at.run()
+    assert not at.exception
+    return at

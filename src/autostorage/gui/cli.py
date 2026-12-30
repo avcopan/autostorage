@@ -8,6 +8,7 @@ from pathlib import Path
 from .database import DB_ENV
 
 APP = Path(__file__).with_name("app.py")
+TEAL = {"theme.light.primaryColor": "#0f766e", "theme.dark.primaryColor": "#2bb3a3"}
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -36,5 +37,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "server.port": args.port,
             "server.address": "127.0.0.1",  # forward the port to view it over SSH
             "server.headless": args.no_browser,
+            "client.toolbarMode": "viewer",  # no Deploy button
+            **TEAL,
         }
     )

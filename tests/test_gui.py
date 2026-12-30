@@ -38,6 +38,7 @@ from autostorage.models import (
 )
 
 APP = Path(cli.__file__).with_name("app.py")
+TABLES = "app_pages/tables.py"
 
 
 @pytest.fixture
@@ -252,15 +253,16 @@ class TestSummary:
         assert summary(value) == expected
 
 
-class TestApp:
-    """The Streamlit page."""
+class TestTablesPage:
+    """The raw tables page."""
 
     def run(
         self, monkeypatch: pytest.MonkeyPatch, db_path: Path, **state: object
     ) -> AppTest:
         """Run the page on the test database, with session state seeded."""
         monkeypatch.setenv(DB_ENV, str(db_path))
-        at = AppTest.from_file(str(APP), default_timeout=30)
+        at = AppTest.from_file(str(APP), default_timeout=30).run()
+        at.switch_page(TABLES)
         for key, value in state.items():
             at.session_state[key] = value
         at.run()
@@ -314,7 +316,8 @@ class TestApp:
             ("hill_formula@0", "hill_formula@0"),
             ("no", "Automatic"),
         ):
-            at = AppTest.from_file(str(APP), default_timeout=30)
+            at = AppTest.from_file(str(APP), default_timeout=30).run()
+            at.switch_page(TABLES)
             at.query_params["algorithm"] = name
             at.run()
             assert not at.exception
