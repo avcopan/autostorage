@@ -12,6 +12,7 @@ import autogeom
 import numpy as np
 import protomol
 import pytest
+import rdkit
 from autogeom import Geometry, ureg
 from protomol import AnyGraph
 from sqlalchemy.exc import IntegrityError
@@ -1331,6 +1332,53 @@ class TestValidateStationaryOrder:
             assert not stp.is_validated
 
 
+class TestIdentityRDKitVersion:
+    """Tests for the RDKit version recorded with each identity."""
+
+    def test_recorded_on_every_link(
+        self,
+        database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Each link has the version it was computed with, also once recomputed."""
+        with database.session() as session:
+            stp = StationaryPointRow(
+                geometry=make_geometry_water(), calculation=make_calculation()
+            )
+            session.add(stp)
+            session.commit()
+            assert len(stp.identity_links) == EXPECTED_IDENTITY_COUNT
+            versions = {link.rdkit_version for link in stp.identity_links}
+            assert versions == {rdkit.__version__}
+
+            monkeypatch.setattr(events, "rdkit_version", "later")
+            stp.geometry = make_geometry_water()
+            session.commit()
+            assert {link.rdkit_version for link in stp.identity_links} == {"later"}
+
+    def test_shared_identity(
+        self,
+        database: Database,
+        make_calculation: Callable[[], CalculationRow],
+        make_geometry_water: Callable[[], GeometryRow],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Points that share an identity each keep their own version."""
+        with database.session() as session:
+            for version in ("earlier", "later"):
+                monkeypatch.setattr(events, "rdkit_version", version)
+                geo, calc = make_geometry_water(), make_calculation()
+                session.add(StationaryPointRow(geometry=geo, calculation=calc))
+                session.commit()
+            inchi = session.exec(
+                select(IdentityRow).where(IdentityRow.algorithm_name == "rdkit_inchi@1")
+            ).one()
+            versions = {link.rdkit_version for link in inchi.stationary_links}
+            assert versions == {"earlier", "later"}
+
+
 class TestIdentityGenerationFailures:
     """Identity algorithms that fail are skipped with a warning."""
 
@@ -1664,6 +1712,7 @@ class TestGraphIdentities:
             assert assignment.source == GraphSource.PERCEIVED
             assert assignment.graph == expected
             assert assignment.autostorage_version == autostorage.__version__
+            assert assignment.rdkit_version == rdkit.__version__
             value = _identity_for_algorithm(stp, "min_graph@0").value
             assert value == protomol.canonical_json(assignment.graph)
             link = _link_for_algorithm(stp, "min_graph@0")
@@ -2461,6 +2510,7 @@ class TestStereoCorrections:
             assert correction.source == GraphSource.CORRECTION
             assert correction.corrects_id == caller_id
             assert correction.autostorage_version == autostorage.__version__
+            assert correction.rdkit_version == rdkit.__version__
             link = _link_for_algorithm(stp, "min_graph@0")
             assert link.identity.value == protomol.canonical_json(epimer)
             assert link.graph_assignment_id == correction.id
@@ -2655,6 +2705,7 @@ class TestConnectivityCorrections:
             assert correction.corrects_id == caller_id
             assert correction.check == GraphCheck.CONSISTENT
             assert correction.autostorage_version == autostorage.__version__
+            assert correction.rdkit_version == rdkit.__version__
             perceived = stp.graph
             assert perceived is not None
             assert sorted(perceived.bonds) == sorted(

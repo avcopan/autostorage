@@ -299,5 +299,5 @@ class TestSchemaVersion:
         digest = hashlib.sha256(json.dumps(tables, sort_keys=True).encode()).hexdigest()
         assert (SCHEMA_VERSION, digest) == (
             1,
-            "e1937a97ef47a676cc86366542edb410662d29fe112943aff7b7617c2d7e5f7b",
+            "ff3a58de5a5497e7a75f05b6cb6c0f1614f8befa4f439d89ce82c9c533d542ed",
         )

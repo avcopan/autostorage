@@ -285,6 +285,11 @@ class IdentityStationaryLink(SQLModel, table=True):
     Set from an algorithm's `IdentityResult`. Checked on flush to be a permutation
     of the point geometry's atoms.
     """
+    rdkit_version: str | None = None
+    """The RDKit version the algorithm ran with, or `None` for a link not made on flush.
+
+    Recorded for every algorithm, since the graphs that they read depend on RDKit too.
+    """
     stationary: "StationaryPointRow" = Relationship(back_populates="identity_links")
     """The linked `StationaryPointRow`."""
     identity: "IdentityRow" = Relationship(back_populates="stationary_links")
@@ -886,6 +891,7 @@ class GraphAssignmentRow(SQLModel, table=True):
         check_details: The check's findings.
         autostorage_version: The autostorage version that read the graph from the
             geometry, or `None` for a caller assignment.
+        rdkit_version: The RDKit version it was read with, or `None` likewise.
         created_at: When the assignment was created (a record only, never a rank).
         stationary: The point the graph is assigned to.
         corrects: The assignment this one corrects, if any.
@@ -918,6 +924,7 @@ class GraphAssignmentRow(SQLModel, table=True):
         default_factory=dict, sa_column=_json_dict_column()
     )
     autostorage_version: str | None = None
+    rdkit_version: str | None = None
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(UTC),
         sa_column=Column(DateTime(timezone=True), nullable=False),

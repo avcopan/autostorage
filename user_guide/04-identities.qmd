@@ -26,6 +26,8 @@ autostorage registers the following algorithms itself:
 The number after the `@` is the algorithm's version.
 A changed algorithm gets a new number, so stored values never change meaning.
 `@0` is the exception: `pm_conn@0`, `pm_low_t@0` and `amchi_low_t@0` are provisional, and their values may change between releases without a new number.
+The values also depend on RDKit, which autostorage doesn't pin: its canonical SMILES, for example, can change between releases.
+Each point's link to an identity (`IdentityStationaryLink`) therefore records the `rdkit_version` that the algorithm ran with. A SMILES reused from another point (see [below](#parents-and-other_geos)) can come from an earlier version.
 
 When a `StationaryPointRow` is added through a `Database.session()`, an `IdentityRow` is attached to it for every registered algorithm, and regenerated if its geometry or `order` changes.
 Algorithms registered with restricted `orders = {0}`, such as `rdkit_inchi_conn@1`, `rdkit_inchi@1`, and `rdkit_smiles@1`, are skipped for higher-order saddle points.
@@ -216,7 +218,7 @@ An assignment is never edited: to change a point's graph, add a new one.
   A point stored without an assignment, of any order, gets one on flush.
 - `GraphSource.CORRECTION`: a graph correction, added by a check (see [Graph corrections](#graph-corrections)). How it was built is in the `check_details` of the assignment it corrects.
 
-Both record the `autostorage_version` that read the graph from the geometry (autostorage pins its own libraries, so its version fixes theirs).
+Both record the `autostorage_version` that read the graph from the geometry and the `rdkit_version` it was read with (autostorage pins autogeom, protomol and amchi, so its version fixes theirs, but not RDKit's).
 
 A saddle point's perceived graph is a species graph, since its breaking and forming bonds can't be read from one geometry, so it gets its species' graph identities: it is a conformational saddle point.
 `query.stationary_points(order=1, graph_source=GraphSource.PERCEIVED)` finds the saddle points whose graph is only perceived, which may be reactive saddle points stored without their graph.
