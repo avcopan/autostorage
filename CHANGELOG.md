@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Renamed:** the settled identity algorithms are version 1: `rdkit_inchi@1`, `rdkit_inchi_conn@1`, `rdkit_smiles@1` and `hill_formula@1` (were `@0`; the values and the Python names are unchanged). `pm_conn@0`, `pm_low_t@0` and `amchi_low_t@0` stay provisional: their values may change without a new version.
 - **Databases from before this release can't be opened**: rebuild them. There is no migration.
 - **Invalid numbers are rejected**: on flush, a `ValueError` is raised for a geometry with NaN or infinite coordinates, or with two atoms less than 0.1 Å apart (`events.MIN_ATOM_DISTANCE`), and for a property value of any kind with NaN or infinite entries. They used to be stored.
-- **A validation belongs to exactly one step**: `ValidationRow.step_id` is a required foreign key, and deleting a step deletes its validations. `ValidationRow.step` and `StepRow.validations` are used as before.
+- **A validation belongs to exactly one step**: `ValidationRow.step_id` is a required foreign key, and deleting a step, or removing a validation from `StepRow.validations`, deletes the validation. `ValidationRow.step` and `StepRow.validations` are used as before.
 
 ### Removed
 - `StepValidationLink` and its table: use `ValidationRow.step_id`.
