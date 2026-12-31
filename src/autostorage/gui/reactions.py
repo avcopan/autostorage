@@ -126,11 +126,6 @@ def read_step(
     if record["stage_id_ts"] is not None:
         ts = read_stage(record["stage_id_ts"], data, labels, names)
         match = match_sides(ts, first, second)
-    ids = {
-        link["validation_id"]
-        for link in data.get("step_validation_link", [])
-        if link["step_id"] == record["id"]
-    }
     validations = [
         (
             validation["method"],
@@ -138,7 +133,7 @@ def read_step(
             validation["calculation_id"],
         )
         for validation in data.get("validation", [])
-        if validation["id"] in ids
+        if validation["step_id"] == record["id"]
     ]
     return Step((first, second), ts, match, validations)
 
