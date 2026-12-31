@@ -9,6 +9,7 @@ import warnings
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from typing import Any
 
 import numpy as np
@@ -102,6 +103,18 @@ MAX_MODEL_HASH_LENGTH = 255
 # Atoms closer than this (Angstrom) are taken for an error. The shortest bond, H2, is
 # 0.74 Angstrom, so this leaves room for compressed structures.
 MIN_ATOM_DISTANCE = 0.1
+
+# Columns of a stored graph assignment that can't be edited: its claim (except
+# `is_forced`, which isn't enforced) and where it came from
+_FROZEN_FIELDS = (
+    "graph",
+    "source",
+    "corrects_id",
+    "stationary_id",
+    "autostorage_version",
+    "rdkit_version",
+    "created_at",
+)
 
 
 def create_identity_algorithms(session: Session) -> None:
@@ -282,6 +295,24 @@ def set_stage_hash_before_flush(
 
 
 @event.listens_for(AutostorageSession, "before_flush")
+def verify_step_stage_roles_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Verify that a step's `stage_ts` is a TS stage, and its other stages aren't."""
+    for step in _steps_to_verify(session):
+        for which in ("1", "2", "_ts"):
+            stage = _step_stage(session, step, which)
+            if stage is not None and stage.is_ts != (which == "_ts"):
+                msg = (
+                    f"StepRow {step.id} has StageRow {stage.id} as its stage{which}, "
+                    f"which must have is_ts={which == '_ts'}."
+                )
+                raise ValueError(msg)
+
+
+@event.listens_for(AutostorageSession, "before_flush")
 def verify_step_balance_before_flush(
     session: Session,
     flush_context: UOWTransaction,  # noqa: ARG001
@@ -289,17 +320,10 @@ def verify_step_balance_before_flush(
 ) -> None:
     """Verify that a step's stages have the same elements and total charge.
 
-    Runs for new or changed steps, and the steps of changed stages. Elements and
-    charges are summed over each stage's points, times their counts. Spin is not
-    checked, since steps may be spin-forbidden.
+    Elements and charges are summed over each stage's points, times their counts. Spin
+    is not checked, since steps may be spin-forbidden.
     """
-    steps = {id(step): step for step in _pending(session, StepRow)}
-    for stage in _changed_stages(session):
-        steps.update((id(step), step) for step in stage.steps)
-
-    for step in steps.values():
-        if step in session.deleted:
-            continue
+    for step in _steps_to_verify(session):
         stages = {
             which: _step_stage(session, step, which) for which in ("1", "2", "_ts")
         }
@@ -429,28 +453,36 @@ def verify_trajectory_geometry_ndim(
 ) -> None:
     """Ensure each linked geometry's index length matches its trajectory's ndim.
 
-    A trajectory without an ndim adopts the index length of its first link.
+    A trajectory without an ndim adopts the index length of its first indexed link.
+    When its ndim changes, its stored links are checked too, so a trajectory never
+    mixes geometries with and without an index.
     This runs before the flush (rather than in a mapper-level "before_insert"
     hook) so that the inferred `TrajectoryRow.ndim` is persisted too.
     """
-    for link in _pending(session, GeometryTrajectoryLink):
+    links = {id(link): link for link in _pending(session, GeometryTrajectoryLink)}
+    for link in links.values():
         traj = _resolve_trajectory(session, link)
-        if traj is None:
-            continue
+        if traj is not None and traj.ndim is None and link.index is not None:
+            traj.ndim = len(link.index)
+    for traj in _pending(session, TrajectoryRow):
+        if _has_changes(traj, "ndim"):
+            links.update((id(link), link) for link in traj.geometry_links)
 
+    for link in links.values():
+        traj = _resolve_trajectory(session, link)
+        if traj is None or link in session.deleted:
+            continue
         index_len = None if link.index is None else len(link.index)
+        if index_len == traj.ndim:
+            continue
         if index_len is None:
-            if traj.ndim is not None:
-                msg = f"Geometry index is missing but trajectory ndim is {traj.ndim}"
-                raise ValueError(msg)
-        elif traj.ndim is None:
-            traj.ndim = index_len
-        elif index_len != traj.ndim:
+            msg = f"Geometry index is missing but trajectory ndim is {traj.ndim}"
+        else:
             msg = (
                 f"Geometry index length {index_len} does not match "
                 f"trajectory ndim {traj.ndim}"
             )
-            raise ValueError(msg)
+        raise ValueError(msg)
 
 
 @event.listens_for(AutostorageSession, "before_flush")
@@ -489,6 +521,26 @@ def fill_trajectory_axis_values(
         traj = _resolve_trajectory(session, link)
         if traj is not None:
             _fill_link_values(session, link, traj, _axes(traj))
+
+
+# Registered before the listener that reads the graphs
+@event.listens_for(AutostorageSession, "before_flush")
+def verify_graph_claims_unchanged_before_flush(
+    session: Session,
+    flush_context: UOWTransaction,  # noqa: ARG001
+    instances: object,  # noqa: ARG001
+) -> None:
+    """Verify that what a stored graph assignment records as claimed isn't edited."""
+    for assignment in session.dirty:
+        if not isinstance(assignment, GraphAssignmentRow):
+            continue
+        changed = _changed_frozen_fields(session, assignment)
+        if changed:
+            msg = (
+                f"GraphAssignmentRow {assignment.id} is stored, so its "
+                f"{', '.join(changed)} can't be changed: add a new assignment instead."
+            )
+            raise ValueError(msg)
 
 
 @event.listens_for(AutostorageSession, "before_flush")
@@ -682,12 +734,25 @@ def _changed_stages(session: Session) -> list[StageRow]:
     return list(stages.values())
 
 
+def _steps_to_verify(session: Session) -> list[StepRow]:
+    """Return new and changed steps, and the steps of changed stages."""
+    steps = {id(step): step for step in _pending(session, StepRow)}
+    for stage in _changed_stages(session):
+        steps.update((id(step), step) for step in stage.steps)
+    return [step for step in steps.values() if step not in session.deleted]
+
+
 def _step_stage(session: Session, step: StepRow, which: str) -> StageRow | None:
-    """Return `step.stage<which>`, via its relationship or foreign key."""
-    stage = getattr(step, f"stage{which}")
-    if stage is not None:
+    """Return `step.stage<which>`, via its relationship or foreign key.
+
+    A foreign key changed on its own wins over the relationship, which is then stale.
+    """
+    name, id_name = f"stage{which}", f"stage_id{which}"
+    stage = getattr(step, name)
+    is_stale = _has_changes(step, id_name) and not _has_changes(step, name)
+    if stage is not None and not is_stale:
         return stage
-    stage_id = getattr(step, f"stage_id{which}")
+    stage_id = getattr(step, id_name)
     return None if stage_id is None else session.get(StageRow, stage_id)
 
 
@@ -878,6 +943,40 @@ def _assignment_from_geometry(
 def _error_text(err: Exception) -> str:
     """Return an error as text: its type name and message."""
     return f"{type(err).__name__}: {err}"
+
+
+def _changed_frozen_fields(
+    session: Session, assignment: GraphAssignmentRow
+) -> list[str]:
+    """Return the frozen fields of a stored assignment that differ from the database.
+
+    Compared with the stored values, since the attribute history also reports an equal
+    value set on an expired or merged row.
+    """
+    new = {
+        name: getattr(assignment, name)
+        for name in _FROZEN_FIELDS
+        if _has_changes(assignment, name)
+    }
+    # The foreign keys are only synchronized from the relationships during the flush
+    for name in ("corrects", "stationary"):
+        if _has_changes(assignment, name):
+            row = getattr(assignment, name)
+            new[f"{name}_id"] = None if row is None else row.id
+    if new.get("stationary_id", assignment) is None:
+        # Removed from its point, so the flush deletes it
+        del new["stationary_id"]
+    if not new:
+        return []
+    table = inspect(GraphAssignmentRow).local_table
+    stmt = table.select().where(table.c.id == assignment.id)
+    stored = session.connection().execute(stmt).mappings().one()
+    return [n for n, value in new.items() if _naive(value) != _naive(stored[n])]
+
+
+def _naive(value: object) -> object:
+    """Return a datetime without its time zone, which SQLite doesn't store."""
+    return value.replace(tzinfo=None) if isinstance(value, datetime) else value
 
 
 def _set_current_graph_assignments(session: Session) -> None:
@@ -1144,9 +1243,14 @@ def _hessian_order(geo_row: GeometryRow, hess: PropertyValueRow) -> int | None:
 def _resolve_trajectory(
     session: Session, link: GeometryTrajectoryLink | TrajectoryAxisRow
 ) -> TrajectoryRow | None:
-    """Return the trajectory of `link`, via its relationship or foreign key."""
+    """Return the trajectory of `link`, via its relationship or foreign key.
+
+    It is `None` for a stored link that was removed from its trajectory.
+    """
     if link.trajectory is not None:
         return link.trajectory
+    if link not in session.new and _has_changes(link, "trajectory"):
+        return None
     if link.trajectory_id is not None:
         return session.get(TrajectoryRow, link.trajectory_id)
     return None

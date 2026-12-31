@@ -208,7 +208,7 @@ Besides the `graph` (`None` if perception failed), it holds:
 - `corrects`, for a graph correction, the assignment it corrects (see [Graph corrections](#graph-corrections)).
 - `is_current`, whether it is the point's current assignment, and a `created_at` timestamp.
 
-An assignment is never edited: to change a point's graph, add a new one.
+A stored assignment can't be edited: changing its graph, source, point or the assignment it corrects raises a `ValueError` on flush. To change a point's graph, add a new assignment.
 `stp.graph_assignments` lists a point's assignments, oldest first, and `stp.graph`, which is read-only, returns the current one's graph.
 
 #### Sources

@@ -567,6 +567,56 @@ class TestVerifyStepBarrierlessConsistency:
                 session.flush()
 
 
+class TestVerifyStepStageRoles:
+    """Tests for verify_step_stage_roles_before_flush."""
+
+    @pytest.mark.parametrize("which", ["stage1", "stage2", "stage_ts"])
+    def test_stage_in_wrong_role_raises(
+        self, make_stage: Callable[..., StageRow], database: Database, which: str
+    ) -> None:
+        """A TS stage can't be a step's end, nor another stage its `stage_ts`."""
+        step = StepRow(
+            stage1=make_stage(is_ts=which == "stage1"),
+            stage2=make_stage(is_ts=which == "stage2"),
+            stage_ts=make_stage(is_ts=which != "stage_ts"),
+        )
+        with database.session() as session:
+            session.add(step)
+            with pytest.raises(ValueError, match=f"as its {which}, "):
+                session.flush()
+
+    def test_changing_a_stage_rechecks_its_steps(
+        self, make_stage: Callable[..., StageRow], database: Database
+    ) -> None:
+        """A stored step's end can't be turned into a TS stage."""
+        with database.session() as session:
+            step = StepRow(
+                stage1=make_stage(), stage2=make_stage(), is_barrierless=True
+            )
+            session.add(step)
+            session.commit()
+            step.stage1.is_ts = True
+            with pytest.raises(ValueError, match="must have is_ts=False"):
+                session.flush()
+
+    def test_changing_a_loaded_stage_id_is_checked(
+        self, make_stage: Callable[..., StageRow], database: Database
+    ) -> None:
+        """A new `stage_id_ts` is checked, not the old stage still loaded."""
+        with database.session() as session:
+            step = StepRow(
+                stage1=make_stage(),
+                stage2=make_stage(),
+                stage_ts=make_stage(is_ts=True),
+            )
+            session.add(step)
+            session.commit()
+            assert step.stage_ts.is_ts
+            step.stage_id_ts = step.stage_id1
+            with pytest.raises(ValueError, match="as its stage_ts, "):
+                session.flush()
+
+
 class TestVerifyStepBalance:
     """Tests for verify_step_balance_before_flush."""
 
@@ -791,6 +841,47 @@ class TestVerifyTrajectoryGeometryNdim:
 
             assert link.index is None
             assert link.trajectory.ndim is None
+
+    def test_removed_links_are_not_checked(
+        self, database: Database, make_geometry_methane: Callable[[], GeometryRow]
+    ) -> None:
+        """Geometries without an index can be replaced by indexed ones, and back."""
+        with database.session() as session:
+            traj = TrajectoryRow()
+            session.add(traj)
+            for index in (None, [0], None):
+                traj.geometry_links.clear()
+                traj.ndim = None
+                traj.geometry_links.append(
+                    GeometryTrajectoryLink(
+                        geometry=make_geometry_methane(), index=index
+                    )
+                )
+                session.commit()
+                assert [link.index for link in traj.geometry_links] == [index]
+                assert traj.ndim == (None if index is None else 1)
+
+    @pytest.mark.parametrize("stored", [True, False])
+    def test_mixed_indices_raise(
+        self,
+        database: Database,
+        make_geometry_methane: Callable[[], GeometryRow],
+        stored: bool,  # noqa: FBT001
+    ) -> None:
+        """An indexed geometry can't join ones without an index, stored or new."""
+        with database.session() as session:
+            traj = TrajectoryRow()
+            traj.geometry_links.append(
+                GeometryTrajectoryLink(geometry=make_geometry_methane())
+            )
+            session.add(traj)
+            if stored:
+                session.commit()
+            traj.geometry_links.append(
+                GeometryTrajectoryLink(geometry=make_geometry_methane(), index=[0])
+            )
+            with pytest.raises(ValueError, match="index is missing"):
+                session.flush()
 
 
 def _identities(stat_point: StationaryPointRow) -> list[IdentityRow]:
@@ -2389,6 +2480,62 @@ _CH3_O2_COORDINATES = [
 """Methyl and O2, 5 A apart: a complex of two fragments."""
 
 _GRAPH_ALGORITHMS = {"pm_conn@0", "pm_low_t@0", "amchi_low_t@0", "min_graph@0"}
+
+
+class TestGraphClaimsUnchanged:
+    """Tests for verify_graph_claims_unchanged_before_flush."""
+
+    @pytest.mark.parametrize("field", ["graph", "source", "stationary"])
+    def test_editing_a_stored_claim_raises(
+        self,
+        make_point: Callable[..., StationaryPointRow],
+        database: Database,
+        field: str,
+    ) -> None:
+        """A stored assignment's graph, source and point can't be changed."""
+        with database.session() as session:
+            point, other = make_point(), make_point()
+            session.add_all([point, other])
+            session.commit()
+            (assignment,) = point.graph_assignments
+            value = {
+                "graph": None,
+                "source": GraphSource.CALLER,
+                "stationary": other,
+            }[field]
+            setattr(assignment, field, value)
+            with pytest.raises(ValueError, match=f"{field}.* can't be changed"):
+                session.flush()
+
+    def test_equal_values_are_not_changes(
+        self, make_point: Callable[..., StationaryPointRow], database: Database
+    ) -> None:
+        """Merging a detached assignment, or setting an equal graph, passes."""
+        with database.session() as session:
+            session.expire_on_commit = False
+            point = make_point()
+            session.add(point)
+            session.commit()
+            (assignment,) = point.graph_assignments
+            graph = assignment.graph
+        with database.session() as session:
+            merged = session.merge(assignment)
+            session.commit()
+            merged.graph = graph  # expired, so the old value isn't loaded
+            session.commit()
+            assert merged.graph == graph
+
+    def test_assignment_can_be_removed(
+        self, make_point: Callable[..., StationaryPointRow], database: Database
+    ) -> None:
+        """Removing an assignment from its point deletes it, rather than raising."""
+        with database.session() as session:
+            point = make_point()
+            session.add(point)
+            session.commit()
+            point.graph_assignments.clear()
+            session.commit()
+            assert session.exec(select(GraphAssignmentRow)).all() == []
 
 
 def _ch3_o2_geometry(spin: int) -> GeometryRow:
