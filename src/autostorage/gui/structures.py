@@ -220,11 +220,9 @@ def build_reactions(
     for stage in stages.values():
         stage.sort(key=lambda term: (formula_key(term[1].formula), str(term[1].id)))
 
-    methods = {r["id"]: r["method"] for r in data.get("validation", [])}
     validations: defaultdict[Any, list[str]] = defaultdict(list)
-    for link in data.get("step_validation_link", []):
-        if link["validation_id"] in methods:
-            validations[link["step_id"]].append(methods[link["validation_id"]])
+    for validation in data.get("validation", []):
+        validations[validation["step_id"]].append(validation["method"])
 
     stage_labels = labels.get("stage", {})
     reactions = {}

@@ -44,7 +44,6 @@ from autostorage.models import (
     StageStationaryLink,
     StationaryPointRow,
     StepRow,
-    StepValidationLink,
     TrajectoryAxisRow,
     TrajectoryRow,
     ValidationRow,
@@ -1051,7 +1050,7 @@ class TestLinkModels:
                 StageStationaryLink,
                 GraphAssignmentRow,
             ]
-            calculation_data = [*point_data, ValidationRow, StepValidationLink]
+            calculation_data = [*point_data, ValidationRow]
             gone, kept = {
                 "geometry": (point_data, [CalculationRow, ValidationRow]),
                 "calculation": ([*calculation_data, CalculationRow], [GeometryRow]),
@@ -1061,6 +1060,33 @@ class TestLinkModels:
                 assert session.exec(select(row_cls)).all() == [], row_cls
             for row_cls in [*kept, StageRow, StepRow, IdentityRow]:
                 assert session.exec(select(row_cls)).all(), row_cls
+
+    def test_validation_belongs_to_one_step(
+        self, database: Database, calculation: CalculationRow, water: GeometryRow
+    ) -> None:
+        """A validation needs a step and is deleted with it; its calculation is kept."""
+        with database.session() as session:
+            stage1, stage2 = (
+                StageRow.from_points(
+                    [StationaryPointRow(geometry=water, calculation=calculation)]
+                )
+                for _ in range(2)
+            )
+            step = StepRow(stage1=stage1, stage2=stage2, is_barrierless=True)
+            session.add(ValidationRow(calculation=calculation, step=step, method="irc"))
+            session.commit()
+            (validation,) = step.validations
+            assert validation.step_id == step.id
+
+            session.add(ValidationRow(calculation=calculation, method="irc"))
+            with pytest.raises(IntegrityError, match=r"validation\.step_id"):
+                session.commit()
+            session.rollback()
+
+            session.delete(step)
+            session.commit()
+            assert session.exec(select(ValidationRow)).all() == []
+            assert session.exec(select(CalculationRow)).all() == [calculation]
 
     @pytest.mark.parametrize("deleted", ["geometry", "trajectory", "calculation"])
     def test_delete_row_deletes_its_links(

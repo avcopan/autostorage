@@ -231,22 +231,6 @@ class StageStationaryLink(SQLModel, table=True):
         return self.stationary_id
 
 
-class StepValidationLink(SQLModel, table=True):
-    """Association table linking validations to a step.
-
-    Relationships are managed via `ValidationRow.step` and `StepRow.validations`,
-    using this table as their `link_model`.
-    """
-
-    __tablename__ = "step_validation_link"
-    __table_args__ = (Index("ix_step_validation_link_validation_id", "validation_id"),)
-
-    step_id: uuid.UUID | None = _link_fk_field("step.id")
-    """Foreign key to the linked `StepRow`."""
-    validation_id: uuid.UUID | None = _link_fk_field("validation.id")
-    """Foreign key to the linked `ValidationRow`."""
-
-
 class IdentityStationaryLink(SQLModel, table=True):
     """Association table linking chemical identities to stationary points.
 
@@ -786,6 +770,7 @@ class ValidationRow(SQLModel, table=True):
     Attributes:
         id: Primary key.
         calculation_id: Foreign key to the calculation that performed this validation.
+        step_id: Foreign key to the reaction step this validation belongs to.
         method: Type of validation step (e.g., ``irc``)
         extras: Additional metadata attached to this validation.
         calculation: Calculation that performed this validation.
@@ -796,14 +781,13 @@ class ValidationRow(SQLModel, table=True):
 
     id: uuid.UUID | None = Field(default_factory=uuid.uuid4, primary_key=True)
     calculation_id: uuid.UUID | None = _fk_field("calculation.id")
+    step_id: uuid.UUID | None = _fk_field("step.id")
 
     method: str
     extras: dict[str, Any] = Field(default_factory=dict, sa_column=_json_dict_column())
 
     calculation: "CalculationRow" = Relationship(back_populates="validations")
-    step: "StepRow" = Relationship(
-        back_populates="validations", link_model=StepValidationLink
-    )
+    step: "StepRow" = Relationship(back_populates="validations")
 
 
 # 2. Stationary point rows
@@ -1082,9 +1066,9 @@ class StepRow(SQLModel, table=True):
     is_barrierless: bool = False
     """Whether this step proceeds without a formal TS."""
     validations: list["ValidationRow"] = Relationship(
-        back_populates="step", link_model=StepValidationLink
+        back_populates="step", cascade_delete=True
     )
-    """Validation calculations performed on `StepRow`."""
+    """Validations of this step, deleted with it."""
     stage1: "StageRow" = Relationship(
         sa_relationship_kwargs={"foreign_keys": "[StepRow.stage_id1]"}
     )
