@@ -10,9 +10,9 @@ Run them with `session.exec(...)`:
 
 | function | selects |
 |---|---|
-| `stationary_points` | stationary points, by identity, level of theory, calculation type, order, the source of their current graph assignment, or whether they react |
-| `calculations` | calculations, by input geometry, level of theory, or type |
-| `property_values` | energies, gradients, Hessians, ..., by kind, geometry, or level of theory |
+| `stationary_points` | stationary points, by identity, model, calculation type, order, the source of their current graph assignment, or whether they react |
+| `calculations` | calculations, by input geometry, model, or type |
+| `property_values` | energies, gradients, Hessians, ..., by kind, geometry, or model |
 | `steps` | reaction steps that involve a stationary point or an identity |
 | `identities` | the identities in the database, such as its species |
 | `graph_assignments` | graph assignments, by check result, source, or whether they were corrected (see [Assigned graphs](04-identities.qmd#assigned-graphs)) |
@@ -38,7 +38,7 @@ geo = Geometry(
 model = Model(program="orca", method="hf", basis="sto-3g")
 
 with Database(":memory:") as db, db.session() as session:
-    stmt = query.calculations(geometry=geo, level=model, calc_type="opt")
+    stmt = query.calculations(geometry=geo, model=model, calc_type="opt")
     if session.exec(stmt).first() is None:
         # Run it, then store it with rows that are shared with other calculations
         geo_row = GeometryRow.get_or_create(session, geo)
@@ -48,11 +48,12 @@ with Database(":memory:") as db, db.session() as session:
 `geometry` is the calculation's input, and matches only if it is exactly equal.
 `get_or_create` returns an equal row that is pending or stored, or adds a new one without flushing it.
 
-## Levels of theory
+## Models
 
-`level` matches the program, method, basis and keywords, but not the program version.
-For `stationary_points`, it is the level of the calculation that found the point.
-Energies at another level, such as single points on optimized geometries, are found with `property_values`.
+`model` matches the program, method, basis and keywords, but not the program version.
+It is therefore stricter than the level of theory, which is only the method and basis: to match that, find the models with `model_by_hash` and `minimal_hash` (see [Model hashes](05-model-hashes.qmd)).
+For `stationary_points`, it is the model of the calculation that found the point.
+Energies from another model, such as single points on optimized geometries, are found with `property_values`.
 
 ## The lowest-energy conformer
 
@@ -62,12 +63,12 @@ Load the energies of all conformers with one query, then compare them in Python:
 ```{python}
 from autostorage import Database, Model, query, rdkit_inchi
 
-level = Model(program="orca", method="hf", basis="sto-3g")
+model = Model(program="orca", method="hf", basis="sto-3g")
 
 with Database(":memory:") as db, db.session() as session:
     stmt = query.stationary_points(identity=(rdkit_inchi, "InChI=1S/H2O/h1H2"), order=0)
     geos = [point.geometry for point in session.exec(stmt)]
-    stmt = query.property_values("energy", geometry=geos, level=level)
+    stmt = query.property_values("energy", geometry=geos, model=model)
     energies = session.exec(stmt).all()
     lowest = min(energies, key=lambda energy: float(energy.value), default=None)
     if lowest is not None:

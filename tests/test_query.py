@@ -116,12 +116,12 @@ def test_stationary_points_filters_combine(database: Database) -> None:
 
         assert select_ids() == {a.id, b.id, c.id, d.id}
         assert select_ids(include_pseudo=True) == {a.id, b.id, c.id, d.id, e.id}
-        assert select_ids(level=MP2) == {b.id}
+        assert select_ids(model=MP2) == {b.id}
         assert select_ids(calc_type="goat") == {c.id}
         assert select_ids(order=1) == {d.id}
         # InChIs are for minima only
         assert select_ids(unidentified_by=rdkit_inchi) == {d.id}
-        assert select_ids(level=HF, calc_type="opt", order=0) == {a.id}
+        assert select_ids(model=HF, calc_type="opt", order=0) == {a.id}
 
 
 def test_stationary_points_by_graph_source(database: Database) -> None:
@@ -220,10 +220,10 @@ def test_graph_assignments_by_check_and_correction(database: Database) -> None:
         assert select_ids(is_corrected=False) == {a.id for a in corrections.values()}
 
 
-def test_stationary_points_level_is_of_the_finding_calculation(
+def test_stationary_points_model_is_of_the_finding_calculation(
     database: Database,
 ) -> None:
-    """An energy at another level doesn't put a point at that level."""
+    """An energy from another model doesn't make it the point's model."""
     with database.session() as session:
         point = _add_point(session, model=HF)
         calc = CalculationRow(model=ModelRow(**MP2.model_dump()), calc_type="energy")
@@ -236,8 +236,8 @@ def test_stationary_points_level_is_of_the_finding_calculation(
         session.add(energy)
         session.commit()
 
-        assert session.exec(query.stationary_points(level=MP2)).all() == []
-        values = query.property_values("energy", geometry=point.geometry, level=MP2)
+        assert session.exec(query.stationary_points(model=MP2)).all() == []
+        values = query.property_values("energy", geometry=point.geometry, model=MP2)
         assert session.exec(values).all() == [energy]
 
 
@@ -252,14 +252,14 @@ def test_calculations_by_input_geometry(database: Database) -> None:
         )
         session.commit()
 
-        stmt = query.calculations(geometry=WATER, level=HF, calc_type="opt")
+        stmt = query.calculations(geometry=WATER, model=HF, calc_type="opt")
         assert session.exec(stmt).all() == [calc]
         stmt = query.calculations(geometry=WATER, calc_type="goat")
         assert session.exec(stmt).all() == []
 
 
-def test_level_ignores_program_version(database: Database) -> None:
-    """Versions of a program share a level, whether the model is stored or not."""
+def test_model_ignores_program_version(database: Database) -> None:
+    """Versions of a program match one model, whether the model is stored or not."""
     old, new = (HF.model_copy(update={"program_version": v}) for v in ("6", "7"))
     with database.session() as session:
         calcs = [
@@ -271,13 +271,13 @@ def test_level_ignores_program_version(database: Database) -> None:
 
         ids = {calc.id for calc in calcs}
         assert calcs[0].model_id != calcs[1].model_id
-        for level in (HF, calcs[0].model):
-            found = session.exec(query.calculations(level=level)).all()
+        for model in (HF, calcs[0].model):
+            found = session.exec(query.calculations(model=model)).all()
             assert {calc.id for calc in found} == ids
 
 
-def test_level_of_model_without_hash(database: Database) -> None:
-    """A stored model without an exact hash is a level of its own."""
+def test_model_without_hash_matches_itself(database: Database) -> None:
+    """A stored model without an exact hash matches only itself."""
     with database.session() as session:
         a = _add_point(session, model=HF).calculation
         b = _add_point(
@@ -287,8 +287,8 @@ def test_level_of_model_without_hash(database: Database) -> None:
         a.model.hash_links.clear()
         session.commit()
 
-        assert session.exec(query.calculations(level=a.model)).all() == [a]
-        assert session.exec(query.calculations(level=b.model)).all() == [b]
+        assert session.exec(query.calculations(model=a.model)).all() == [a]
+        assert session.exec(query.calculations(model=b.model)).all() == [b]
 
 
 def test_property_values_filters(database: Database) -> None:
