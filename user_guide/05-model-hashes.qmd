@@ -40,7 +40,7 @@ Models stored before this feature, or before an algorithm was registered, get no
 
 ## Is this already done?
 
-Pass an in-memory model as the `level` of a query to find calculations with the same `exact_hash`:
+Pass an in-memory model as the `model` of a query to find calculations with the same `exact_hash`:
 
 ```{python}
 from autostorage import Database, Model, minimal_hash, query
@@ -49,7 +49,7 @@ model = Model(program="orca", method="B3LYP", basis="6-31G*")
 
 with Database(":memory:") as db, db.session() as session:
     # This program and these keywords, in any version
-    same = session.exec(query.calculations(level=model)).all()
+    same = session.exec(query.calculations(model=model)).all()
     # Models with any program or keywords
     stmt = query.model_by_hash(minimal_hash, minimal_hash.hash(model))
     similar = session.exec(stmt).all()

@@ -179,7 +179,7 @@ with db.session() as new_session:
     for stage in (stored.stage1, stored.stage_ts, stored.stage2):
         (point,) = stage.stationaries
         stmt = query.property_values(
-            "energy", geometry=point.geometry, level=point.calculation.model
+            "energy", geometry=point.geometry, model=point.calculation.model
         )
         energies[name(point)] = float(new_session.exec(stmt).first().value)
 
@@ -215,7 +215,7 @@ with db.session() as new_session:
         assert (path[0], path[-1]) == (max(path), min(path))
 
     # All jobs are at one level of theory, and the kept output files are from these inputs
-    calculations = new_session.exec(query.calculations(level=points[0].calculation.model)).all()
+    calculations = new_session.exec(query.calculations(model=points[0].calculation.model)).all()
     assert len(calculations) == 4
     found = output.find_calculation(new_session, irc_input, geometry=saddle.geometry)
     assert found is validation.calculation

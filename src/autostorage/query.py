@@ -60,7 +60,7 @@ def stationary_points(  # noqa: PLR0913
     *,
     identity: Identity | None = None,
     unidentified_by: AnyIdentityAlgorithm | None = None,
-    level: Model | None = None,
+    model: Model | None = None,
     calc_type: str | None = None,
     order: int | None = None,
     has_steps: bool | None = None,
@@ -73,8 +73,8 @@ def stationary_points(  # noqa: PLR0913
         identity: Identity of the points, as an `IdentityRow` or an algorithm and
             value, e.g. ``(rdkit_inchi, "InChI=1S/H2O/h1H2")``.
         unidentified_by: Algorithm that gave the points no identity.
-        level: Level of theory of the calculation that found the points (see
-            `calculations`). Their geometries can have properties at other levels.
+        model: Model of the calculation that found the points (see `calculations`).
+            Their geometries can have properties from other models.
         calc_type: Type of the calculation that found the points.
         order: Order of the points: 0 for minima, 1 for saddle points.
         has_steps: Whether the points are in any stage of a step.
@@ -101,8 +101,8 @@ def stationary_points(  # noqa: PLR0913
             .where(col(IdentityRow.algorithm_name) == _name(unidentified_by))
         )
         stmt = stmt.where(point_id.not_in(identified))
-    if level is not None or calc_type is not None:
-        found_by = calculations(level=level, calc_type=calc_type)
+    if model is not None or calc_type is not None:
+        found_by = calculations(model=model, calc_type=calc_type)
         stmt = stmt.where(
             col(StationaryPointRow.calculation_id).in_(
                 found_by.with_only_columns(col(CalculationRow.id))
@@ -170,16 +170,16 @@ def graph_assignments(
 def calculations(
     *,
     geometry: Geometry | None = None,
-    level: Model | None = None,
+    model: Model | None = None,
     calc_type: str | None = None,
 ) -> SelectOfScalar[CalculationRow]:
     """Select calculations, e.g. to check whether one was already run.
 
     Args:
         geometry: Input geometry. Any equal geometry matches, stored or not.
-        level: Model at the same level of theory, stored or not: the program, method,
-            basis and keywords are equal (`exact_hash`), but the program version can
-            differ. A stored model without that hash matches only itself.
+        model: Model used, stored or not. A model matches if its program, method, basis
+            and keywords are equal (`exact_hash`), but the program version can differ.
+            A stored model without that hash matches only itself.
         calc_type: Type of the calculation.
     """
     stmt = select(CalculationRow)
@@ -197,8 +197,8 @@ def calculations(
             )
         )
         stmt = stmt.where(col(CalculationRow.id).in_(started))
-    if level is not None:
-        stmt = stmt.where(_is_at_level(level))
+    if model is not None:
+        stmt = stmt.where(_uses_model(model))
     if calc_type is not None:
         stmt = stmt.where(col(CalculationRow.calc_type) == calc_type)
     return stmt
@@ -208,7 +208,7 @@ def property_values(
     kind: PropertyKind | PropertyKindRow | str | None = None,
     *,
     geometry: Geometry | Iterable[Geometry] | None = None,
-    level: Model | None = None,
+    model: Model | None = None,
 ) -> SelectOfScalar[PropertyValueRow]:
     """Select property values.
 
@@ -218,7 +218,7 @@ def property_values(
         kind: Property kind, its row, or its name, e.g. ``"energy"``.
         geometry: One or more geometries that the values belong to. Any equal
             geometry matches, stored or not.
-        level: Level of theory of the values (see `calculations`).
+        model: Model that the values were computed with (see `calculations`).
     """
     stmt = select(PropertyValueRow)
     if kind is not None:
@@ -229,8 +229,8 @@ def property_values(
             col(GeometryRow.hash).in_([geometry_hash(geo) for geo in geos])
         )
         stmt = stmt.where(col(PropertyValueRow.geometry_id).in_(geo_ids))
-    if level is not None:
-        calc_ids = select(CalculationRow.id).where(_is_at_level(level))
+    if model is not None:
+        calc_ids = select(CalculationRow.id).where(_uses_model(model))
         stmt = stmt.where(col(PropertyValueRow.calculation_id).in_(calc_ids))
     return stmt
 
@@ -372,11 +372,11 @@ def _point_ids(identity: Identity) -> SelectOfScalar[Any]:
     )
 
 
-def _is_at_level(model: Model) -> ColumnElement[bool]:
-    """Return the condition that a calculation is at the level of theory of `model`."""
+def _uses_model(model: Model) -> ColumnElement[bool]:
+    """Return the condition that a calculation used `model`, in any program version."""
     model_id = col(CalculationRow.model_id)
     if isinstance(model, ModelRow) and inspect(model).has_identity:
-        # Use its stored hash: without one, it is a level of its own
+        # Use its stored hash: without one, it matches only itself
         hash_ids = (
             select(ModelHashLink.hash_id)
             .join(
