@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Databases from before this release can't be opened**: rebuild them. There is no migration.
 - **Invalid numbers are rejected**: on flush, a `ValueError` is raised for a geometry with NaN or infinite coordinates, or with two atoms less than 0.1 Å apart (`events.MIN_ATOM_DISTANCE`), and for a property value of any kind with NaN or infinite entries. They used to be stored.
 - **A validation belongs to exactly one step**: `ValidationRow.step_id` is a required foreign key, and deleting a step, or removing a validation from `StepRow.validations`, deletes the validation. `ValidationRow.step` and `StepRow.validations` are used as before.
+- **Stage roles are checked**: on flush, a step whose `stage_ts` isn't a TS stage, or whose `stage1` or `stage2` is one, raises a `ValueError`. It used to be stored.
+- **A trajectory is ordered or not, never both**: adding an indexed geometry to a trajectory whose geometries have no index raises a `ValueError`, whether they are stored or added in the same flush. Changing a stored trajectory's `ndim` checks its geometries too.
+- **Stored graph assignments can't be edited**: changing the graph, source, point, corrected assignment, versions or timestamp of one raises a `ValueError` on flush. Add a new assignment instead. `is_forced` can still be changed.
 
 ### Removed
 - `StepValidationLink` and its table: use `ValidationRow.step_id`.

@@ -451,12 +451,12 @@ class TrajectoryAxisRow(SQLModel, table=True):
 
 
 class TrajectoryRow(SQLModel, table=True):
-    """Ordered sequence of geometries from a calculation trajectory.
+    """Series of geometries from a calculation, ordered if they have an `index`.
 
     Attributes:
         id: Primary key.
-        ndim: Length of each linked geometry's `index` (inferred from the first link
-            if unset).
+        ndim: Length of each linked geometry's `index` (inferred from the first index
+            if unset). Either every linked geometry has an index, or none has.
         axes: Physical coordinates (e.g. a scanned dihedral) that the dimensions run
             along, ordered by `axis`. Dimensions without one are only indexed.
         geometry_links: Raw link rows connecting geometries to this trajectory.
@@ -858,10 +858,11 @@ class StationaryPointRow(SQLModel, table=True):
 class GraphAssignmentRow(SQLModel, table=True):
     """A graph assigned to a stationary point: a record of what was claimed.
 
-    The graph is index-aligned with the point's geometry. Its claim is never
-    edited; a graph correction is a new assignment. Add one like any other row: on
-    flush, a new caller assignment becomes the point's current one, and the point's
-    graph identities are recomputed from it.
+    The graph is index-aligned with the point's geometry. Once stored, its claim can't
+    be edited, except for `is_forced` (a `ValueError` on flush); a graph correction is a
+    new assignment. Add one like any other row: on flush, a new caller assignment
+    becomes the point's current one, and the point's graph identities are recomputed
+    from it.
 
     Attributes:
         id: Primary key.
