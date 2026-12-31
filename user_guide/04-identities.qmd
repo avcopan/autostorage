@@ -111,6 +111,23 @@ Algorithm names must be unique: registering a name twice raises a `ValueError`.
 `IdentityAlgorithmRegistry.get(name)` returns a registered algorithm, and `IdentityAlgorithmRegistry.algorithms` lists them all.
 See the example "Registering an Identity Algorithm" for conformers grouped by a dihedral angle.
 
+### Points stored before
+
+Points stored before an algorithm was registered don't get its identity when the database is opened.
+`backfill` adds it:
+
+```{python}
+from autostorage import backfill
+
+with Database(":memory:") as db, db.session() as session:  # opened after registering
+    backfill(session, [rmsd_conformer])  # or every registered algorithm, by default
+    session.commit()
+```
+
+It runs the algorithms, and their parents, as a flush does, and issues the same warnings.
+It only adds what is missing: existing identities and links are left as they are, so a second call adds nothing.
+It adds missing [model hashes](05-model-hashes.qmd) too.
+
 ## Results
 
 An identity function may return an `IdentityResult(value, atom_map=None, cache=None)` instead of a string, to store data for this point on its link (`IdentityStationaryLink`):

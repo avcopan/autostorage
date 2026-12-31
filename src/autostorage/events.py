@@ -7,7 +7,7 @@ sessions in the same process.
 
 import warnings
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -30,6 +30,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Mapper, UOWTransaction, aliased
 from sqlmodel import Session, col, select
 
+from . import query
 from ._version import __version__
 from .identity import (
     IdentityAlgorithm,
@@ -146,6 +147,38 @@ def create_property_kinds(session: Session) -> None:
             )
             raise ValueError(msg)
     session.commit()
+
+
+def backfill(
+    session: Session,
+    algorithms: Iterable[IdentityAlgorithm | ModelHashAlgorithm] | None = None,
+) -> None:
+    """Add the identities and model hashes that stored rows are missing.
+
+    Use it after registering an algorithm, for the stationary points and models that
+    were stored before. It follows the rules of a flush, warnings for failures included.
+    Existing identities, hashes and links are left as they are, so a second call adds
+    nothing. Pending changes are flushed first, and nothing is committed.
+
+    Args:
+        session: Session of a database opened after the algorithms were registered.
+        algorithms: Registered algorithms to run, with their parents. Defaults to all.
+    """
+    if algorithms is None:
+        algorithms = (
+            *IdentityAlgorithmRegistry.algorithms,
+            *ModelHashAlgorithmRegistry.algorithms,
+        )
+    algorithms = list(algorithms)
+    session.flush()
+    # New rows are found through the flush contexts, as during a flush
+    with session.no_autoflush:
+        _backfill_identities(
+            session, [a for a in algorithms if isinstance(a, IdentityAlgorithm)]
+        )
+        _backfill_model_hashes(
+            session, [a for a in algorithms if isinstance(a, ModelHashAlgorithm)]
+        )
 
 
 @event.listens_for(GeometryRow, "before_insert")
@@ -567,11 +600,49 @@ def add_model_hashes_before_flush(
     for row in changed:
         row.hash_links.clear()
     for row in new + changed:
-        _attach_model_hashes(ctx, row)
+        _attach_model_hashes(ctx, row, ModelHashAlgorithmRegistry.algorithms)
 
 
-def _ordered_algorithms() -> Iterator[IdentityAlgorithm]:
-    """Yield registered algorithms (and their parents) with parents first."""
+def _backfill_identities(
+    session: Session, algorithms: Sequence[IdentityAlgorithm]
+) -> None:
+    """Add the missing identities of stored points, from `algorithms` and parents."""
+    ctx = _IdentityFlushContext(
+        session=session, algorithms=list(_ordered_algorithms(algorithms))
+    )
+    missing: dict[int, tuple[StationaryPointRow, set[str]]] = {}
+    for algorithm in ctx.algorithms:
+        stmt = query.stationary_points(
+            unidentified_by=algorithm.name, include_pseudo=True
+        )
+        if algorithm.orders is not None:  # as `applies_to`, to load fewer points
+            stmt = stmt.where(col(StationaryPointRow.order).in_(algorithm.orders))
+        for point in session.exec(stmt):
+            missing.setdefault(id(point), (point, set()))[1].add(algorithm.name)
+    for point, names in missing.values():
+        _attach_identities(ctx, point, names=names)
+
+
+def _backfill_model_hashes(
+    session: Session, algorithms: Sequence[ModelHashAlgorithm]
+) -> None:
+    """Add the missing hashes of stored models, from `algorithms`."""
+    ctx = _ModelHashFlushContext(session=session)
+    for algorithm in algorithms:
+        hashed = (
+            select(ModelHashLink.model_id)
+            .join(ModelHashRow, col(ModelHashRow.id) == col(ModelHashLink.hash_id))
+            .where(col(ModelHashRow.algorithm_name) == algorithm.name)
+        )
+        stmt = select(ModelRow).where(col(ModelRow.id).not_in(hashed))
+        for row in session.exec(stmt).all():
+            _attach_model_hashes(ctx, row, [algorithm])
+
+
+def _ordered_algorithms(
+    algorithms: Iterable[IdentityAlgorithm] | None = None,
+) -> Iterator[IdentityAlgorithm]:
+    """Yield algorithms (default: all registered) and their parents, parents first."""
     seen: set[str] = set()
 
     def _visit(alg: IdentityAlgorithm) -> Iterator[IdentityAlgorithm]:
@@ -582,7 +653,9 @@ def _ordered_algorithms() -> Iterator[IdentityAlgorithm]:
         seen.add(alg.name)
         yield alg
 
-    for alg in IdentityAlgorithmRegistry.algorithms:
+    if algorithms is None:
+        algorithms = IdentityAlgorithmRegistry.algorithms
+    for alg in algorithms:
         yield from _visit(alg)
 
 
@@ -1231,10 +1304,10 @@ type _IdentityKey = tuple[str, str]
 
 @dataclass
 class _IdentityFlushContext:
-    """Per-flush state shared by the identity-resolution helpers below.
+    """State shared by the identity helpers below, during one flush or `backfill`.
 
-    Autoflush is suppressed while "before_flush" handlers run, so identities
-    created earlier in the same flush are not visible to queries. They are
+    Autoflush is suppressed meanwhile, so identities created earlier in the same
+    flush or `backfill` are not visible to queries. They are
     cached here, keyed by algorithm name and value, so that repeated lookups
     reuse the pending row instead of creating a duplicate that would collide with
     the `(algorithm_name, value)` unique constraint.
@@ -1397,9 +1470,9 @@ def _attach_identities(
     ctx: _IdentityFlushContext,
     obj: StationaryPointRow,
     *,
-    graph_only: bool = False,
+    names: Collection[str] | None = None,
 ) -> None:
-    """Generate and attach an identity for every registered algorithm to `obj`.
+    """Generate and attach an identity for every algorithm of `ctx` to `obj`.
 
     Algorithms with a parent (e.g. SMILES, with InChI as parent) are passed
     `other_geos`: one geometry per existing identity value among stationary
@@ -1409,9 +1482,8 @@ def _attach_identities(
 
     Only algorithms that read the graph (`uses_graph`) are passed the current
     assignment's graph, and their links record the assignment; the others get
-    `None`. Without a graph, the `uses_graph` algorithms are skipped. With
-    `graph_only`, only the `uses_graph` algorithms are run, and the other links are
-    kept.
+    `None`. Without a graph, the `uses_graph` algorithms are skipped. With `names`,
+    only the algorithms of those names are run, and the other links are kept.
     """
     geo_row = _resolve_geometry(ctx.session, obj)
     if geo_row is None:
@@ -1424,7 +1496,7 @@ def _attach_identities(
     for algorithm in ctx.algorithms:
         if not algorithm.applies_to(obj.order):
             continue
-        if graph_only and not algorithm.uses_graph:
+        if names is not None and algorithm.name not in names:
             continue
         if algorithm.uses_graph and gra is None:
             continue
@@ -1496,7 +1568,7 @@ def _add_registry_identities(session: Session) -> None:
     for obj in changed:
         _attach_identities(ctx, obj)
     for obj in regraphed:
-        _attach_identities(ctx, obj, graph_only=True)
+        _attach_identities(ctx, obj, names=graph_names)
 
 
 def _link_algorithm_name(session: Session, link: IdentityStationaryLink) -> str | None:
@@ -1509,10 +1581,10 @@ def _link_algorithm_name(session: Session, link: IdentityStationaryLink) -> str 
 
 @dataclass
 class _ModelHashFlushContext:
-    """Per-flush cache of pending `ModelHashRow`s, keyed by algorithm name and value.
+    """Pending `ModelHashRow`s of one flush or `backfill`, by algorithm name and value.
 
-    Autoflush is suppressed while "before_flush" handlers run, so hashes created
-    earlier in the same flush are not visible to queries.
+    Autoflush is suppressed meanwhile, so hashes created earlier are not visible to
+    queries.
     """
 
     session: Session
@@ -1560,12 +1632,16 @@ def _generate_model_hash(algorithm: ModelHashAlgorithm, row: ModelRow) -> str | 
     return None
 
 
-def _attach_model_hashes(ctx: _ModelHashFlushContext, row: ModelRow) -> None:
-    """Link `row` to a hash row for every registered algorithm that applies.
+def _attach_model_hashes(
+    ctx: _ModelHashFlushContext,
+    row: ModelRow,
+    algorithms: Iterable[ModelHashAlgorithm],
+) -> None:
+    """Link `row` to a hash row for each of `algorithms` that applies.
 
     If an algorithm fails, a warning is issued and its hash is skipped.
     """
-    for algorithm in ModelHashAlgorithmRegistry.algorithms:
+    for algorithm in algorithms:
         if not algorithm.applies_to(row.program):
             continue
         value = _generate_model_hash(algorithm, row)
