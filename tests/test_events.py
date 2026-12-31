@@ -20,6 +20,7 @@ from sqlmodel import Session, select
 
 import autostorage
 from autostorage import (
+    IdentityAlgorithm,
     IdentityAlgorithmRegistry,
     IdentityGenerationWarning,
     IdentityKind,
@@ -30,7 +31,9 @@ from autostorage import (
     ModelHashKind,
     ModelHashProtocol,
     StationaryOrderWarning,
+    backfill,
     events,
+    hill_formula,
     query,
 )
 from autostorage.database import Database
@@ -3465,3 +3468,101 @@ class TestModelHashes:
 
             assert session.exec(select(ModelHashLink)).all() == []
             assert len(session.exec(select(ModelHashRow)).all()) == N_BUILTIN_HASHES
+
+
+def _first_label_identity_fn(
+    geo: Geometry,  # noqa: ARG001
+    gra: AnyGraph | None = None,  # noqa: ARG001
+    other_geos: Mapping[str, Geometry] | None = None,
+) -> str:
+    """The label of a point with the same parent identity, or a new one."""
+    return next(iter(other_geos or {}), None) or uuid.uuid4().hex
+
+
+class TestBackfill:
+    """Stored rows get what algorithms registered later would have given them."""
+
+    @pytest.fixture
+    def late_algorithms(
+        self,
+        db_path: Path,
+        make_geometry_water: Callable[[], GeometryRow],
+        make_geometry_methane: Callable[[], GeometryRow],
+        make_calculation: Callable[[], CalculationRow],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> tuple[IdentityAlgorithm, ModelHashAlgorithm]:
+        """Store two waters and a methane, then register algorithms for them."""
+        with Database(db_path) as db, db.session() as session:
+            calc = make_calculation()
+            for make in (make_geometry_water, make_geometry_water):
+                session.add(StationaryPointRow(geometry=make(), calculation=calc))
+            session.add(
+                StationaryPointRow(
+                    geometry=make_geometry_methane(), calculation=calc, is_pseudo=True
+                )
+            )
+            session.commit()
+        for registry in (IdentityAlgorithmRegistry, ModelHashAlgorithmRegistry):
+            monkeypatch.setattr(registry, "algorithms", list(registry.algorithms))
+        parent = IdentityAlgorithmRegistry.register(
+            "parent@1", IdentityKind.FORMULA, hill_formula.identity_fn
+        )
+        return (
+            IdentityAlgorithmRegistry.register(
+                "child@1",
+                IdentityKind.CONFORMER,
+                _first_label_identity_fn,
+                parent=parent,
+            ),
+            ModelHashAlgorithmRegistry.register(
+                "late@1", ModelHashKind.FINE, _orca_hash_fn
+            ),
+        )
+
+    @pytest.mark.parametrize("chosen", [True, False])
+    def test_missing_rows_are_added_once(
+        self,
+        late_algorithms: tuple[IdentityAlgorithm, ModelHashAlgorithm],
+        db_path: Path,
+        chosen: bool,  # noqa: FBT001
+    ) -> None:
+        """Points and models get the new values, grouped by parent, only once."""
+        with Database(db_path) as db, db.session() as session:
+            links = select(IdentityStationaryLink)
+            before = {(x.stationary_id, x.identity_id) for x in session.exec(links)}
+            for _ in range(2):
+                backfill(session, late_algorithms if chosen else None)
+                session.commit()
+
+            after = {(x.stationary_id, x.identity_id) for x in session.exec(links)}
+            assert before < after
+            assert len(after - before) == 2 * 3  # the child and its parent
+            points = session.exec(query.stationary_points(include_pseudo=True)).all()
+            labels = {point.geometry.atom_count: set[str]() for point in points}
+            for point in points:
+                label = _identity_for_algorithm(point, "child@1").value
+                labels[point.geometry.atom_count].add(label)
+            # The waters share a label, and the methane has its own
+            assert [len(values) for values in labels.values()] == [1, 1]
+            assert len(set.union(*labels.values())) == len(labels)
+            (model,) = session.exec(select(ModelRow)).all()
+            assert _hash_values(model)["late@1"] == "psi4:B3LYP"
+            assert len(model.hash_links) == N_BUILTIN_HASHES + 1
+
+    def test_nothing_is_committed(
+        self,
+        late_algorithms: tuple[IdentityAlgorithm, ModelHashAlgorithm],
+        db_path: Path,
+    ) -> None:
+        """Without a commit, the database stays as it was."""
+        with Database(db_path) as db:
+            with db.session() as session:
+                backfill(session)
+                session.flush()
+            with db.session() as session:
+                stmt = query.stationary_points(
+                    unidentified_by=late_algorithms[0], include_pseudo=True
+                )
+                stored = query.stationary_points(include_pseudo=True)
+                unidentified = {point.id for point in session.exec(stmt)}
+                assert unidentified == {point.id for point in session.exec(stored)}

@@ -36,7 +36,7 @@ Hashes are regenerated if the `program`, `method`, `basis`, or `keywords` change
 A nested edit of `keywords` is not noticed: reassign the dict (`model.keywords = {**model.keywords, ...}`).
 If a hash function raises a `TypeError`, `ValueError`, or `NotImplementedError`, or returns an empty string, a `ModelHashGenerationWarning` is issued and that hash is skipped.
 
-Models stored before this feature, or before an algorithm was registered, get no hash links until their inputs change: there is no backfill.
+Models stored before an algorithm was registered get its hash when their inputs change, or from `autostorage.backfill(session)`, which adds every missing hash and [identity](04-identities.qmd#points-stored-before).
 
 ## Is this already done?
 

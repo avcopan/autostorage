@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **A schema version in every database file**: `SCHEMA_VERSION` (1), stored as SQLite's `user_version`. `Database` raises the new `SchemaVersionError` for a file with another version, or from before files had one, and leaves it as it was; it used to fail with an SQL error, or not at all. `autostorage view` opens such a file with a warning.
 - **The RDKit version of each identity**: `IdentityStationaryLink.rdkit_version`, set for every identity computed on flush, and `GraphAssignmentRow.rdkit_version`, set beside `autostorage_version` on perceptions and graph corrections. autostorage doesn't pin RDKit, and its canonical SMILES can change between releases.
+- **`backfill(session)`** adds the identities and model hashes that stored stationary points and models are missing, for algorithms registered after they were stored. It takes a list of algorithms, or runs all of them, leaves what exists as it is, and doesn't commit.
 
 ### Changed
 - **Renamed:** the settled identity algorithms are version 1: `rdkit_inchi@1`, `rdkit_inchi_conn@1`, `rdkit_smiles@1` and `hill_formula@1` (were `@0`; the values and the Python names are unchanged). `pm_conn@0`, `pm_low_t@0` and `amchi_low_t@0` stay provisional: their values may change without a new version.

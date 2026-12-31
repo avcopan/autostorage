@@ -9,6 +9,7 @@ from .events import (
     IdentityGenerationWarning,
     ModelHashGenerationWarning,
     StationaryOrderWarning,
+    backfill,
 )
 from .identity import (
     IdentityAlgorithm,
@@ -117,6 +118,7 @@ __all__ = [
     "ValidationRow",
     "__version__",
     "amchi_low_t",
+    "backfill",
     "domain",
     "energy_property_kind",
     "events",
